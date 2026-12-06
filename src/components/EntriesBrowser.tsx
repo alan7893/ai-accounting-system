@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { FormEvent, useMemo, useState } from "react";
-import type { ClaimStatus, Company, Entry, MatchMode } from "@/lib/types";
+import { NatureSelect } from "@/components/NatureSelect";
+import { statusFromReimbursementDate } from "@/lib/reimbursement";
+import type { Company, Entry, MatchMode } from "@/lib/types";
 
 type Props = {
   companies: Company[];
   initialEntries: Entry[];
+  natures: string[];
 };
 
 type Draft = {
@@ -16,7 +19,7 @@ type Draft = {
   document_date: string;
   claim_day: string;
   nature: string;
-  claim_status: ClaimStatus;
+  reimbursement_date: string;
   invoice_number: string;
   vendor_name: string;
   description: string;
@@ -38,14 +41,8 @@ function formatAmount(amount: number, currency: string) {
   })}`;
 }
 
-function formatClaimedAt(value: string | null) {
-  if (!value) return null;
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
-  return match ? `${match[1]} ${match[2]}` : value;
-}
-
-function claimLabel(status: ClaimStatus) {
-  return status === "claimed" ? "已報銷" : "未報銷";
+function claimLabel(entry: Entry) {
+  return statusFromReimbursementDate(entry.reimbursement_date) === "claimed" ? "已報銷" : "未報銷";
 }
 
 function draftFromEntry(entry: Entry): Draft {
@@ -56,14 +53,14 @@ function draftFromEntry(entry: Entry): Draft {
     document_date: entry.document_date || "",
     claim_day: entry.claim_day || "",
     nature: entry.nature || "",
-    claim_status: entry.claim_status,
+    reimbursement_date: entry.reimbursement_date || "",
     invoice_number: entry.invoice_number || "",
     vendor_name: entry.vendor_name || "",
     description: entry.description || "",
   };
 }
 
-export function EntriesBrowser({ companies, initialEntries }: Props) {
+export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
   const [companyId, setCompanyId] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -74,6 +71,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
   const [q, setQ] = useState("");
   const [searchAmount, setSearchAmount] = useState("");
   const [claimStatus, setClaimStatus] = useState("");
+  const [sort, setSort] = useState("");
   const [match, setMatch] = useState<MatchMode>("filter");
   const [entries, setEntries] = useState(initialEntries);
   const [loading, setLoading] = useState(false);
@@ -87,9 +85,10 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
     [entries],
   );
 
-  async function applyFilters() {
+  async function applyFilters(overrides?: { sort?: string }) {
     setLoading(true);
     setError(null);
+    const sortValue = overrides?.sort ?? sort;
     try {
       const params = new URLSearchParams();
       params.set("match", match);
@@ -103,6 +102,11 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
       if (claimStatus) params.set("claimStatus", claimStatus);
       if (q.trim()) params.set("q", q.trim());
       if (match !== "filter" && searchAmount !== "") params.set("searchAmount", searchAmount);
+      if (sortValue.startsWith("reimbursement_date:")) {
+        const [, direction] = sortValue.split(":");
+        params.set("sort", "reimbursement_date");
+        params.set("order", direction === "asc" ? "asc" : "desc");
+      }
       const res = await fetch(`/api/entries?${params.toString()}`);
       const data = (await res.json()) as { entries?: Entry[]; error?: string };
       if (!res.ok) {
@@ -132,22 +136,30 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
     }
   }
 
-  async function onToggleClaim(entry: Entry) {
+  async function onReimbursementDate(entry: Entry, value: string) {
     setBusyId(entry.id);
     setError(null);
-    const next: ClaimStatus = entry.claim_status === "claimed" ? "unclaimed" : "claimed";
     try {
       const res = await fetch(`/api/entries/${entry.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ claim_status: next }),
+        body: JSON.stringify({ reimbursement_date: value || null }),
       });
       const data = (await res.json()) as { entry?: Entry; error?: string };
       if (!res.ok || !data.entry) {
-        setError(data.error || "未能更新報銷狀態。");
+        setError(data.error || "未能更新報銷日期。");
         return;
       }
-      setEntries((prev) => prev.map((item) => (item.id === entry.id ? data.entry! : item)));
+      if (sort.startsWith("reimbursement_date:")) {
+        await applyFilters();
+      } else {
+        setEntries((prev) => prev.map((item) => (item.id === entry.id ? data.entry! : item)));
+      }
+      if (editingId === entry.id) {
+        setDraft((current) =>
+          current ? { ...current, reimbursement_date: data.entry?.reimbursement_date || "" } : current,
+        );
+      }
     } catch {
       setError("無法連線到伺服器。");
     } finally {
@@ -171,7 +183,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
           document_date: draft.document_date,
           claim_day: draft.claim_day,
           nature: draft.nature,
-          claim_status: draft.claim_status,
+          reimbursement_date: draft.reimbursement_date,
           invoice_number: draft.invoice_number,
           vendor_name: draft.vendor_name,
           description: draft.description,
@@ -199,7 +211,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
           <div>
             <h1 className="page-title">單據列表</h1>
             <p className="page-lead">
-              發票日期是單據上的日期；報銷日是拍照當天。報銷狀態另外記錄未報銷或已報銷。
+              發票日期是單據上的日期。報銷日是拍照當天。報銷日期是你提交或完成報銷的日子：填了就是已報銷，留空就是未報銷。
             </p>
           </div>
           <Link className="btn btn-primary" href="/entries/new">
@@ -317,6 +329,22 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
             />
           </div>
           <div className="field">
+            <label htmlFor="sort">排序</label>
+            <select
+              id="sort"
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value);
+                void applyFilters({ sort: e.target.value });
+              }}
+            >
+              <option value="">發票日期（新到舊）</option>
+              <option value="reimbursement_date:desc">報銷日期（新到舊）</option>
+              <option value="reimbursement_date:asc">報銷日期（舊到新）</option>
+            </select>
+            <p className="field-note">依報銷日期排序時，未填日期的單據排在最後。</p>
+          </div>
+          <div className="field">
             <label htmlFor="q">{match === "filter" ? "關鍵字" : "字句"}</label>
             <input
               id="q"
@@ -345,7 +373,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
           ) : null}
         </div>
         <div style={{ marginTop: "0.9rem", display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
-          <button className="btn btn-primary" type="button" onClick={applyFilters} disabled={loading}>
+          <button className="btn btn-primary" type="button" onClick={() => void applyFilters()} disabled={loading}>
             {loading ? "篩選中…" : "套用篩選"}
           </button>
           <button
@@ -362,6 +390,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
               setQ("");
               setSearchAmount("");
               setClaimStatus("");
+              setSort("");
               setMatch("filter");
               setEntries(initialEntries);
               setError(null);
@@ -390,8 +419,8 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
         ) : (
           <div className="entry-list">
             {entries.map((entry) => {
-              const claimedAt = formatClaimedAt(entry.claimed_at);
               const editing = editingId === entry.id && draft;
+              const status = statusFromReimbursementDate(entry.reimbursement_date);
               return (
                 <article key={entry.id} className="entry-card">
                   <header className="entry-card-head">
@@ -401,9 +430,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
                         <div className="field-note">#{entry.invoice_number}</div>
                       ) : null}
                     </div>
-                    <span className={`claim-pill ${entry.claim_status}`}>
-                      {claimLabel(entry.claim_status)}
-                    </span>
+                    <span className={`claim-pill ${status}`}>{claimLabel(entry)}</span>
                   </header>
                   <dl className="entry-meta">
                     <div>
@@ -413,6 +440,20 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
                     <div>
                       <dt>報銷日</dt>
                       <dd>{entry.claim_day || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <label htmlFor={`reimburse-${entry.id}`}>報銷日期</label>
+                      </dt>
+                      <dd>
+                        <input
+                          id={`reimburse-${entry.id}`}
+                          type="date"
+                          value={entry.reimbursement_date || ""}
+                          disabled={busyId === entry.id}
+                          onChange={(event) => onReimbursementDate(entry, event.target.value)}
+                        />
+                      </dd>
                     </div>
                     <div>
                       <dt>金額</dt>
@@ -444,20 +485,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
                     </div>
                   </dl>
                   {entry.description ? <p className="field-note">{entry.description}</p> : null}
-                  {claimedAt ? (
-                    <p className="field-note">
-                      首次報銷時間：{claimedAt}。之後再切換報銷狀態也不會改寫。
-                    </p>
-                  ) : null}
                   <div className="entry-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={busyId === entry.id}
-                      onClick={() => onToggleClaim(entry)}
-                    >
-                      {entry.claim_status === "claimed" ? "改回未報銷" : "標為已報銷"}
-                    </button>
                     <button
                       type="button"
                       className="btn btn-secondary"
@@ -540,28 +568,24 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
                         </div>
                         <div className="field">
                           <label htmlFor={`nature-${entry.id}`}>性質</label>
-                          <input
+                          <NatureSelect
                             id={`nature-${entry.id}`}
                             value={draft.nature}
-                            maxLength={100}
-                            onChange={(e) => setDraft({ ...draft, nature: e.target.value })}
+                            natures={natures}
+                            onChange={(value) => setDraft({ ...draft, nature: value })}
                           />
                         </div>
                         <div className="field">
-                          <label htmlFor={`status-${entry.id}`}>報銷狀態</label>
-                          <select
-                            id={`status-${entry.id}`}
-                            value={draft.claim_status}
+                          <label htmlFor={`reimburse-edit-${entry.id}`}>報銷日期</label>
+                          <input
+                            id={`reimburse-edit-${entry.id}`}
+                            type="date"
+                            value={draft.reimbursement_date}
                             onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                claim_status: e.target.value as ClaimStatus,
-                              })
+                              setDraft({ ...draft, reimbursement_date: e.target.value })
                             }
-                          >
-                            <option value="unclaimed">未報銷</option>
-                            <option value="claimed">已報銷</option>
-                          </select>
+                          />
+                          <p className="field-note">填了就是已報銷，留空就是未報銷。這不是報銷日。</p>
                         </div>
                         <div className="field">
                           <label htmlFor={`invoice-${entry.id}`}>發票／收據號碼</label>

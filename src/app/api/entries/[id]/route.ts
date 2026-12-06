@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
 import { parseIsoDate } from "@/lib/claim-day";
-import { deleteEntry, getCompany, getEntry, setClaimStatus, updateEntry } from "@/lib/db";
+import { deleteEntry, getCompany, getEntry, listNatures, setReimbursementDate, updateEntry } from "@/lib/db";
+import { acceptSubmittedNature } from "@/lib/nature";
 import { deleteUpload } from "@/lib/storage";
 
 const entrySchema = z.object({
@@ -12,14 +13,14 @@ const entrySchema = z.object({
   document_date: z.string().trim().optional().nullable(),
   claim_day: z.string().trim().optional().nullable(),
   nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
-  claim_status: z.enum(["unclaimed", "claimed"]).optional(),
+  reimbursement_date: z.string().trim().optional().nullable(),
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
 });
 
-const claimSchema = z.object({
-  claim_status: z.enum(["unclaimed", "claimed"]),
+const reimbursementSchema = z.object({
+  reimbursement_date: z.union([z.string(), z.null()]),
 });
 
 type Params = { params: Promise<{ id: string }> };
@@ -51,18 +52,35 @@ export async function PUT(request: Request, { params }: Params) {
   if (!parsed.success) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");
   }
+  const existing = getEntry(id);
+  if (!existing) return jsonError("找不到此記錄。", 404);
   const documentDate = normalizeUpdateDate(parsed.data.document_date);
   if (!documentDate.ok) return jsonError("發票日期須為 YYYY-MM-DD。");
   const claimDay = normalizeUpdateDate(parsed.data.claim_day);
   if (!claimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
+  const reimbursementDate = normalizeUpdateDate(parsed.data.reimbursement_date);
+  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
   if (!getCompany(parsed.data.company_id)) {
     return jsonError("找不到所選公司。", 404);
+  }
+
+  let nature = parsed.data.nature;
+  if (nature !== undefined) {
+    const decision = acceptSubmittedNature({
+      submitted: nature,
+      allowed: listNatures().map((item) => item.label),
+      existing: existing.nature,
+    });
+    if (!decision.ok) return jsonError(decision.error);
+    nature = decision.nature;
   }
 
   const entry = updateEntry(id, {
     ...parsed.data,
     document_date: documentDate.value,
     claim_day: claimDay.value,
+    reimbursement_date: reimbursementDate.value,
+    nature,
   });
   if (!entry) return jsonError("找不到此記錄。", 404);
   return NextResponse.json({ entry });
@@ -81,11 +99,13 @@ export async function PATCH(request: Request, { params }: Params) {
     return jsonError("無效的 JSON。");
   }
 
-  const parsed = claimSchema.safeParse(body);
+  const parsed = reimbursementSchema.safeParse(body);
   if (!parsed.success) {
-    return jsonError(parsed.error.issues[0]?.message || "報銷狀態無效。");
+    return jsonError(parsed.error.issues[0]?.message || "報銷日期無效。");
   }
-  const entry = setClaimStatus(id, parsed.data.claim_status);
+  const reimbursementDate = parseIsoDate(parsed.data.reimbursement_date ?? "");
+  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
+  const entry = setReimbursementDate(id, reimbursementDate.value);
   if (!entry) return jsonError("找不到此記錄。", 404);
   return NextResponse.json({ entry });
 }

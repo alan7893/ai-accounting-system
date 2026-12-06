@@ -320,6 +320,17 @@ table.data th {
   overflow-wrap: anywhere;
 }
 
+.entry-meta input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  background: #fffdf8;
+  color: var(--ink);
+  border-radius: 0.55rem;
+  padding: 0.55rem 0.65rem;
+  font-size: 16px;
+}
+
 .entry-meta a {
   color: var(--brand-deep);
   text-decoration: underline;
@@ -347,6 +358,31 @@ table.data th {
   display: grid;
   gap: 0.8rem;
   padding-top: 0.2rem;
+}
+
+.nature-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.nature-row .btn {
+  width: 100%;
+}
+
+@media (min-width: 720px) {
+  .nature-row {
+    flex-direction: row;
+    align-items: end;
+  }
+
+  .nature-row .field {
+    flex: 1;
+  }
+
+  .nature-row .btn {
+    width: auto;
+  }
 }
 
 @media (max-width: 720px) {

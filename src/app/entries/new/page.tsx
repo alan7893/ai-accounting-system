@@ -1,11 +1,12 @@
 import { EntryComposer } from "@/components/EntryComposer";
-import { listCompanies } from "@/lib/db";
+import { listCompanies, listNatures } from "@/lib/db";
 import { getExtractionStatus } from "@/lib/extract";
 
 export const dynamic = "force-dynamic";
 
 export default function NewEntryPage() {
   const companies = listCompanies();
+  const natures = listNatures().map((nature) => nature.label);
   const extraction = getExtractionStatus();
 
   return (
@@ -21,10 +22,11 @@ export default function NewEntryPage() {
           新增單據
         </h1>
         <p style={{ margin: "0 0 1.1rem", color: "var(--muted)" }}>
-          發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。性質要自己填。沒有自動辨識時可全部手動填寫，有的話也要先核對再儲存。
+          發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。報銷日期是你提交或完成報銷的日子，留空代表未報銷。性質只可從設定的清單選擇。
         </p>
         <EntryComposer
           companies={companies}
+          natures={natures}
           extractionAvailable={extraction.available}
           extractionReason={extraction.reason}
         />

@@ -7,6 +7,7 @@ const links = [
   { href: "/", label: "單據" },
   { href: "/entries/new", label: "新增單據" },
   { href: "/companies", label: "公司" },
+  { href: "/settings", label: "設定" },
 ];
 
 export function AppHeader() {

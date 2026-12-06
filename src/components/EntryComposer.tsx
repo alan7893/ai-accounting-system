@@ -2,10 +2,13 @@
 
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ClaimStatus, Company } from "@/lib/types";
+import { NatureSelect } from "@/components/NatureSelect";
+import { natureMismatchMessage } from "@/lib/nature";
+import type { Company } from "@/lib/types";
 
 type Props = {
   companies: Company[];
+  natures: string[];
   extractionAvailable: boolean;
   extractionReason?: string;
 };
@@ -20,6 +23,7 @@ type ClaimDaySource = "empty" | "exif" | "user";
 
 export function EntryComposer({
   companies,
+  natures,
   extractionAvailable,
   extractionReason,
 }: Props) {
@@ -42,7 +46,8 @@ export function EntryComposer({
   const [claimDaySource, setClaimDaySource] = useState<ClaimDaySource>("empty");
   const [claimDayHint, setClaimDayHint] = useState<string | null>(null);
   const [nature, setNature] = useState("");
-  const [claimStatus, setClaimStatus] = useState<ClaimStatus>("unclaimed");
+  const [reimbursementDate, setReimbursementDate] = useState("");
+  const [natureWarning, setNatureWarning] = useState<string | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [vendorName, setVendorName] = useState("");
   const [description, setDescription] = useState("");
@@ -70,6 +75,7 @@ export function EntryComposer({
     setFile(next);
     setStoredFile(null);
     setSummary(null);
+    setNatureWarning(null);
     setPreviewUrl(next && next.type.startsWith("image/") ? URL.createObjectURL(next) : null);
     if (next) void loadClaimDay(next);
   }
@@ -90,7 +96,7 @@ export function EntryComposer({
       if (data.claim_day) {
         setClaimDay(data.claim_day);
         rememberClaimDaySource("exif");
-        setClaimDayHint("已從相片 EXIF 讀取報銷日（香港時間）。可修改。這不是發票上的日期，也不是已報銷狀態。");
+        setClaimDayHint("已從相片 EXIF 讀取報銷日（香港時間）。可修改。這不是發票上的日期，也不是報銷日期。");
         return;
       }
       if (claimDaySourceRef.current !== "user") {
@@ -118,6 +124,7 @@ export function EntryComposer({
     setExtracting(true);
     setError(null);
     setInfo(null);
+    setNatureWarning(null);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -134,6 +141,9 @@ export function EntryComposer({
           invoice_number: string | null;
           vendor_name: string | null;
           description: string | null;
+          nature: string | null;
+          nature_suggestion: string | null;
+          nature_mismatch: boolean;
           raw_summary: string | null;
         };
       };
@@ -167,9 +177,19 @@ export function EntryComposer({
       if (ex.invoice_number) setInvoiceNumber(ex.invoice_number);
       if (ex.vendor_name) setVendorName(ex.vendor_name);
       if (ex.description) setDescription(ex.description);
+      if (ex.nature_mismatch) {
+        setNatureWarning(natureMismatchMessage(ex.nature_suggestion));
+      } else {
+        setNatureWarning(null);
+        if (ex.nature) setNature(ex.nature);
+      }
       setSummary(ex.raw_summary);
       setExtractionStatus("extracted");
-      setInfo("已完成自動辨識。請核對發票日期與金額；報銷日和性質不會自動填寫。");
+      setInfo(
+        ex.nature
+          ? "已完成自動辨識。請核對發票日期與金額。報銷日不會自動填寫。性質已按清單填入，請再確認。"
+          : "已完成自動辨識。請核對發票日期與金額。報銷日不會自動填寫。",
+      );
     } catch {
       setError("無法連線到辨識服務。");
     } finally {
@@ -192,7 +212,7 @@ export function EntryComposer({
       form.append("claim_day", claimDay);
       form.append("claim_day_cleared", claimDaySource === "user" && !claimDay ? "1" : "0");
       form.append("nature", nature);
-      form.append("claim_status", claimStatus);
+      form.append("reimbursement_date", reimbursementDate);
       form.append("invoice_number", invoiceNumber);
       form.append("vendor_name", vendorName);
       form.append("description", description);
@@ -230,6 +250,10 @@ export function EntryComposer({
 
   return (
     <form onSubmit={onSave} style={{ display: "grid", gap: "1.1rem" }}>
+      {natures.length === 0 ? (
+        <div className="banner warn">尚未設定性質。可先到「設定」新增，或暫時留空。</div>
+      ) : null}
+
       {!extractionAvailable ? (
         <div className="banner warn">
           {extractionReason || "自動辨識不可用。仍可手動填寫並儲存。"}
@@ -317,6 +341,11 @@ export function EntryComposer({
       </div>
 
       {summary ? <div className="banner">{summary}</div> : null}
+      {natureWarning ? (
+        <div className="banner warn" role="alert">
+          {natureWarning}
+        </div>
+      ) : null}
       {info ? <div className="banner ok">{info}</div> : null}
       {error ? <div className="banner err">{error}</div> : null}
 
@@ -378,31 +407,23 @@ export function EntryComposer({
             }}
           />
           <p className="field-note">
-            相片拍攝當日（香港時間）。沒有 EXIF 就自己填。不會用檔案儲存時間，也不是已報銷狀態。
+            相片拍攝當日（香港時間）。沒有 EXIF 就自己填。不會用檔案儲存時間，也不是報銷日期。
           </p>
           {claimDayHint ? <p className="field-note">{claimDayHint}</p> : null}
         </div>
         <div className="field">
-          <label htmlFor="nature">性質</label>
+          <label htmlFor="reimbursement-date">報銷日期</label>
           <input
-            id="nature"
-            value={nature}
-            maxLength={100}
-            onChange={(e) => setNature(e.target.value)}
-            placeholder="自己填寫，不會自動分類"
+            id="reimbursement-date"
+            type="date"
+            value={reimbursementDate}
+            onChange={(e) => setReimbursementDate(e.target.value)}
           />
+          <p className="field-note">你提交或完成報銷的日子。填了就是已報銷，留空就是未報銷。</p>
         </div>
         <div className="field">
-          <label htmlFor="claim-status">報銷狀態</label>
-          <select
-            id="claim-status"
-            value={claimStatus}
-            onChange={(e) => setClaimStatus(e.target.value as ClaimStatus)}
-          >
-            <option value="unclaimed">未報銷</option>
-            <option value="claimed">已報銷</option>
-          </select>
-          <p className="field-note">首次標成已報銷時會記下時間，之後再切換也不會改寫。</p>
+          <label htmlFor="nature">性質</label>
+          <NatureSelect id="nature" value={nature} natures={natures} onChange={setNature} />
         </div>
         <div className="field">
           <label htmlFor="invoice">發票／收據號碼</label>

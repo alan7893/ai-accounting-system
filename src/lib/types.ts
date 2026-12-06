@@ -12,6 +12,17 @@ export type ClaimStatus = "unclaimed" | "claimed";
 
 export type MatchMode = "filter" | "exact" | "similar";
 
+export type EntrySort = "document_date" | "reimbursement_date";
+
+export type SortOrder = "asc" | "desc";
+
+export type Nature = {
+  id: number;
+  label: string;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Entry = {
   id: number;
   company_id: number;
@@ -21,6 +32,7 @@ export type Entry = {
   document_date: string | null;
   claim_day: string | null;
   nature: string | null;
+  reimbursement_date: string | null;
   claim_status: ClaimStatus;
   claimed_at: string | null;
   invoice_number: string | null;
@@ -42,6 +54,9 @@ export type ExtractionResult = {
   invoice_number: string | null;
   vendor_name: string | null;
   description: string | null;
+  nature: string | null;
+  nature_suggestion: string | null;
+  nature_mismatch: boolean;
   matched_company_id: number | null;
   raw_summary: string | null;
 };
@@ -58,4 +73,6 @@ export type EntryFilters = {
   claimStatus?: ClaimStatus;
   match?: MatchMode;
   searchAmount?: number;
+  sort?: EntrySort;
+  order?: SortOrder;
 };
