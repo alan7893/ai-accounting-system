@@ -38,7 +38,7 @@ async function main() {
     document_date: "2026-03-01",
     claim_day: "2026-03-02",
     nature: "交通",
-    claim_status: "claimed",
+    reimbursement_date: "2026-03-04",
     now: "2026-03-02T09:30:00+08:00",
     invoice_number: "SMOKE-001",
     vendor_name: "測試商戶",
@@ -52,7 +52,10 @@ async function main() {
   if (entry.document_date !== "2026-03-01" || entry.claim_day !== "2026-03-02") {
     throw new Error("Smoke failed: invoice date and Claim day were conflated.");
   }
-  if (entry.claim_status !== "claimed" || entry.claimed_at !== "2026-03-02T09:30:00+08:00") {
+  if (entry.reimbursement_date !== "2026-03-04" || entry.claim_status !== "claimed") {
+    throw new Error("Smoke failed: reimbursement date did not mark the entry claimed.");
+  }
+  if (entry.claimed_at !== "2026-03-02T09:30:00+08:00") {
     throw new Error("Smoke failed: first claim time was not recorded.");
   }
   if (entry.nature !== "交通") {

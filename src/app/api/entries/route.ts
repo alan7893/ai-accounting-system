@@ -3,10 +3,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
 import { parseIsoDate, resolveClaimDay } from "@/lib/claim-day";
-import { createEntry, getCompany, listEntries } from "@/lib/db";
+import { createEntry, getCompany, listEntries, listNatures } from "@/lib/db";
+import { acceptSubmittedNature } from "@/lib/nature";
 import { readClaimDayFromImage } from "@/lib/exif-date";
 import { resolveUploadPath, saveUpload } from "@/lib/storage";
-import type { ClaimStatus, MatchMode } from "@/lib/types";
+import type { ClaimStatus, EntrySort, MatchMode, SortOrder } from "@/lib/types";
 
 const entrySchema = z.object({
   company_id: z.coerce.number().int().positive(),
@@ -14,7 +15,7 @@ const entrySchema = z.object({
   currency: z.string().trim().min(1).default("HKD"),
   document_date: z.string().trim().optional().nullable(),
   nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
-  claim_status: z.enum(["unclaimed", "claimed"]).optional(),
+  reimbursement_date: z.string().trim().optional().nullable(),
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
@@ -57,6 +58,23 @@ export async function GET(request: Request) {
   const claimDayTo = readFilterDate(url.searchParams.get("claimDayTo"), "報銷日");
   if (!claimDayTo.ok) return jsonError(claimDayTo.error);
 
+  let sort: EntrySort | undefined;
+  const sortParam = url.searchParams.get("sort");
+  if (sortParam) {
+    if (sortParam !== "document_date" && sortParam !== "reimbursement_date") {
+      return jsonError("排序方式無效。");
+    }
+    sort = sortParam;
+  }
+  let order: SortOrder | undefined;
+  const orderParam = url.searchParams.get("order");
+  if (orderParam) {
+    if (orderParam !== "asc" && orderParam !== "desc") {
+      return jsonError("排序方向無效。");
+    }
+    order = orderParam;
+  }
+
   let searchAmount: number | undefined;
   if (url.searchParams.has("searchAmount")) {
     const amount = Number(url.searchParams.get("searchAmount"));
@@ -76,6 +94,8 @@ export async function GET(request: Request) {
     claimStatus,
     match,
     searchAmount,
+    sort,
+    order,
   });
 
   return NextResponse.json({ entries });
@@ -99,7 +119,7 @@ export async function POST(request: Request) {
     currency: form.get("currency") || "HKD",
     document_date: form.get("document_date"),
     nature: form.get("nature"),
-    claim_status: form.get("claim_status") || "unclaimed",
+    reimbursement_date: form.get("reimbursement_date"),
     invoice_number: form.get("invoice_number"),
     vendor_name: form.get("vendor_name"),
     description: form.get("description"),
@@ -112,8 +132,15 @@ export async function POST(request: Request) {
 
   const documentDate = parseIsoDate(parsed.data.document_date ?? "");
   if (!documentDate.ok) return jsonError("發票日期須為 YYYY-MM-DD。");
+  const reimbursementDate = parseIsoDate(parsed.data.reimbursement_date ?? "");
+  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
   const manualClaimDay = parseIsoDate(String(form.get("claim_day") ?? ""));
   if (!manualClaimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
+  const nature = acceptSubmittedNature({
+    submitted: parsed.data.nature,
+    allowed: listNatures().map((item) => item.label),
+  });
+  if (!nature.ok) return jsonError(nature.error);
 
   if (!getCompany(parsed.data.company_id)) {
     return jsonError("找不到所選公司。", 404);
@@ -170,6 +197,8 @@ export async function POST(request: Request) {
   const entry = createEntry({
     ...parsed.data,
     document_date: documentDate.value,
+    reimbursement_date: reimbursementDate.value,
+    nature: nature.nature,
     claim_day: claimDay,
     file_path: fileMeta?.relativePath ?? null,
     file_name: fileMeta?.fileName ?? null,

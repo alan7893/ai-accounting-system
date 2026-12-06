@@ -1,15 +1,17 @@
 import Database from "better-sqlite3";
 import { formatHongKongTimestamp } from "@/lib/claim-day";
 import { nextClaimedAt } from "@/lib/claim";
+import { natureKey } from "@/lib/nature";
 import { ensureDataDirs, getDbPath } from "@/lib/paths";
+import { hongKongDateFromTimestamp, statusFromReimbursementDate } from "@/lib/reimbursement";
 import { matchesTextAndAmount } from "@/lib/search";
-import type { ClaimStatus, Company, Entry, EntryFilters } from "@/lib/types";
+import type { Company, Entry, EntryFilters, Nature } from "@/lib/types";
 
 let dbInstance: Database.Database | null = null;
 
 const ENTRY_COLUMNS = `
   e.id, e.company_id, c.name AS company_name, e.amount, e.currency,
-  e.document_date, e.claim_day, e.nature, e.claim_status, e.claimed_at,
+  e.document_date, e.claim_day, e.nature, e.reimbursement_date, e.claim_status, e.claimed_at,
   e.invoice_number, e.vendor_name, e.description,
   e.file_path, e.file_name, e.mime_type, e.extraction_status,
   e.created_at, e.updated_at
@@ -35,6 +37,7 @@ function migrate(db: Database.Database): void {
       document_date TEXT,
       claim_day TEXT,
       nature TEXT,
+      reimbursement_date TEXT,
       claim_status TEXT NOT NULL DEFAULT 'unclaimed',
       claimed_at TEXT,
       invoice_number TEXT,
@@ -55,12 +58,57 @@ function migrate(db: Database.Database): void {
 
   ensureColumn(db, "entries", "claim_day", "claim_day TEXT");
   ensureColumn(db, "entries", "nature", "nature TEXT");
+  ensureColumn(db, "entries", "reimbursement_date", "reimbursement_date TEXT");
   ensureColumn(db, "entries", "claim_status", "claim_status TEXT NOT NULL DEFAULT 'unclaimed'");
   ensureColumn(db, "entries", "claimed_at", "claimed_at TEXT");
   db.exec(`
+    CREATE TABLE IF NOT EXISTS natures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      label TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_label ON natures(label);
     CREATE INDEX IF NOT EXISTS idx_entries_claim_day ON entries(claim_day);
     CREATE INDEX IF NOT EXISTS idx_entries_claim ON entries(claim_status);
+    CREATE INDEX IF NOT EXISTS idx_entries_reimbursement_date ON entries(reimbursement_date);
   `);
+  backfillReimbursementDates(db);
+}
+
+function backfillReimbursementDates(db: Database.Database): void {
+  // Only rows still marked claimed and missing 報銷日期. Unclaimed rows stay empty,
+  // even when claimed_at remains from an earlier toggle. A date the user already
+  // set, or later cleared, is not rewritten.
+  const rows = db
+    .prepare(
+      `SELECT id, claimed_at
+       FROM entries
+       WHERE claim_status = 'claimed'
+         AND (reimbursement_date IS NULL OR reimbursement_date = '')`,
+    )
+    .all() as { id: number; claimed_at: string | null }[];
+  if (rows.length === 0) return;
+
+  const setDate = db.prepare(
+    `UPDATE entries
+     SET reimbursement_date = @day, claim_status = 'claimed'
+     WHERE id = @id AND (reimbursement_date IS NULL OR reimbursement_date = '')`,
+  );
+  const clearStatus = db.prepare(
+    `UPDATE entries
+     SET claim_status = 'unclaimed'
+     WHERE id = @id AND (reimbursement_date IS NULL OR reimbursement_date = '')`,
+  );
+  const apply = db.transaction(() => {
+    for (const row of rows) {
+      const day = hongKongDateFromTimestamp(row.claimed_at);
+      if (day) setDate.run({ id: row.id, day });
+      else clearStatus.run({ id: row.id });
+    }
+  });
+  apply();
 }
 
 function ensureColumn(
@@ -210,9 +258,10 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
     where.push("e.amount <= @amountMax");
     params.amountMax = filters.amountMax;
   }
-  if (filters.claimStatus === "unclaimed" || filters.claimStatus === "claimed") {
-    where.push("e.claim_status = @claimStatus");
-    params.claimStatus = filters.claimStatus;
+  if (filters.claimStatus === "claimed") {
+    where.push("e.reimbursement_date IS NOT NULL AND e.reimbursement_date != ''");
+  } else if (filters.claimStatus === "unclaimed") {
+    where.push("(e.reimbursement_date IS NULL OR e.reimbursement_date = '')");
   }
   if (mode === "filter" && filters.q?.trim()) {
     where.push(
@@ -226,10 +275,10 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
     FROM entries e
     JOIN companies c ON c.id = e.company_id
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-    ORDER BY COALESCE(e.document_date, e.created_at) DESC, e.id DESC
+    ${orderBy(filters)}
   `;
 
-  const rows = getDb().prepare(sql).all(params) as Entry[];
+  const rows = (getDb().prepare(sql).all(params) as Entry[]).map(presentEntry);
   if (mode !== "exact" && mode !== "similar") return rows;
   return rows.filter((entry) =>
     matchesTextAndAmount(entry, {
@@ -240,8 +289,21 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
   );
 }
 
+function orderBy(filters: EntryFilters): string {
+  if (filters.sort === "reimbursement_date") {
+    const direction = filters.order === "asc" ? "ASC" : "DESC";
+    return `
+      ORDER BY
+        CASE WHEN e.reimbursement_date IS NULL OR e.reimbursement_date = '' THEN 1 ELSE 0 END ASC,
+        e.reimbursement_date ${direction},
+        e.id DESC
+    `;
+  }
+  return "ORDER BY COALESCE(e.document_date, e.created_at) DESC, e.id DESC";
+}
+
 export function getEntry(id: number): Entry | undefined {
-  return getDb()
+  const row = getDb()
     .prepare(
       `SELECT ${ENTRY_COLUMNS}
        FROM entries e
@@ -249,6 +311,7 @@ export function getEntry(id: number): Entry | undefined {
        WHERE e.id = ?`,
     )
     .get(id) as Entry | undefined;
+  return row ? presentEntry(row) : undefined;
 }
 
 export function createEntry(input: {
@@ -258,7 +321,7 @@ export function createEntry(input: {
   document_date?: string | null;
   claim_day?: string | null;
   nature?: string | null;
-  claim_status?: ClaimStatus;
+  reimbursement_date?: string | null;
   invoice_number?: string | null;
   vendor_name?: string | null;
   description?: string | null;
@@ -268,21 +331,16 @@ export function createEntry(input: {
   extraction_status?: Entry["extraction_status"];
   now?: string;
 }): Entry {
-  const claimStatus = input.claim_status === "claimed" ? "claimed" : "unclaimed";
-  const claimedAt = nextClaimedAt({
-    existingClaimedAt: null,
-    nextStatus: claimStatus,
-    now: input.now ?? formatHongKongTimestamp(new Date()),
-  });
+  const claim = claimFields(emptyToNull(input.reimbursement_date), null, input.now);
   const result = getDb()
     .prepare(
       `INSERT INTO entries (
          company_id, amount, currency, document_date, claim_day, nature,
-         claim_status, claimed_at, invoice_number, vendor_name, description,
+         reimbursement_date, claim_status, claimed_at, invoice_number, vendor_name, description,
          file_path, file_name, mime_type, extraction_status
        ) VALUES (
          @company_id, @amount, @currency, @document_date, @claim_day, @nature,
-         @claim_status, @claimed_at, @invoice_number, @vendor_name, @description,
+         @reimbursement_date, @claim_status, @claimed_at, @invoice_number, @vendor_name, @description,
          @file_path, @file_name, @mime_type, @extraction_status
        )`,
     )
@@ -293,8 +351,9 @@ export function createEntry(input: {
       document_date: emptyToNull(input.document_date),
       claim_day: emptyToNull(input.claim_day),
       nature: emptyToNull(input.nature),
-      claim_status: claimStatus,
-      claimed_at: claimedAt,
+      reimbursement_date: claim.reimbursement_date,
+      claim_status: claim.claim_status,
+      claimed_at: claim.claimed_at,
       invoice_number: emptyToNull(input.invoice_number),
       vendor_name: emptyToNull(input.vendor_name),
       description: emptyToNull(input.description),
@@ -315,7 +374,7 @@ export function updateEntry(
     document_date?: string | null;
     claim_day?: string | null;
     nature?: string | null;
-    claim_status?: ClaimStatus;
+    reimbursement_date?: string | null;
     invoice_number?: string | null;
     vendor_name?: string | null;
     description?: string | null;
@@ -324,12 +383,8 @@ export function updateEntry(
 ): Entry | undefined {
   const existing = getEntry(id);
   if (!existing) return undefined;
-  const claimStatus = input.claim_status ?? existing.claim_status;
-  const claimedAt = nextClaimedAt({
-    existingClaimedAt: existing.claimed_at,
-    nextStatus: claimStatus,
-    now: input.now ?? formatHongKongTimestamp(new Date()),
-  });
+  const reimbursementDate = nextText(input.reimbursement_date, existing.reimbursement_date);
+  const claim = claimFields(reimbursementDate, existing.claimed_at, input.now);
   getDb()
     .prepare(
       `UPDATE entries
@@ -339,6 +394,7 @@ export function updateEntry(
            document_date = @document_date,
            claim_day = @claim_day,
            nature = @nature,
+           reimbursement_date = @reimbursement_date,
            claim_status = @claim_status,
            claimed_at = @claimed_at,
            invoice_number = @invoice_number,
@@ -355,8 +411,9 @@ export function updateEntry(
       document_date: nextText(input.document_date, existing.document_date),
       claim_day: nextText(input.claim_day, existing.claim_day),
       nature: nextText(input.nature, existing.nature),
-      claim_status: claimStatus,
-      claimed_at: claimedAt,
+      reimbursement_date: claim.reimbursement_date,
+      claim_status: claim.claim_status,
+      claimed_at: claim.claimed_at,
       invoice_number: nextText(input.invoice_number, existing.invoice_number),
       vendor_name: nextText(input.vendor_name, existing.vendor_name),
       description: nextText(input.description, existing.description),
@@ -364,28 +421,100 @@ export function updateEntry(
   return getEntry(id);
 }
 
-export function setClaimStatus(
+export function setReimbursementDate(
   id: number,
-  claimStatus: ClaimStatus,
+  reimbursementDate: string | null,
   now = formatHongKongTimestamp(new Date()),
 ): Entry | undefined {
   const existing = getEntry(id);
   if (!existing) return undefined;
-  const claimedAt = nextClaimedAt({
-    existingClaimedAt: existing.claimed_at,
-    nextStatus: claimStatus,
-    now,
-  });
+  const claim = claimFields(emptyToNull(reimbursementDate), existing.claimed_at, now);
   getDb()
     .prepare(
       `UPDATE entries
-       SET claim_status = @claim_status,
+       SET reimbursement_date = @reimbursement_date,
+           claim_status = @claim_status,
            claimed_at = @claimed_at,
            updated_at = datetime('now')
        WHERE id = @id`,
     )
-    .run({ id, claim_status: claimStatus, claimed_at: claimedAt });
+    .run({
+      id,
+      reimbursement_date: claim.reimbursement_date,
+      claim_status: claim.claim_status,
+      claimed_at: claim.claimed_at,
+    });
   return getEntry(id);
+}
+
+export function listNatures(): Nature[] {
+  return getDb()
+    .prepare(
+      `SELECT id, label, created_at, updated_at
+       FROM natures
+       ORDER BY label ASC, id ASC`,
+    )
+    .all() as Nature[];
+}
+
+export function createNature(
+  label: string,
+): { ok: true; nature: Nature } | { ok: false; reason: string } {
+  const cleaned = cleanNatureLabel(label);
+  if (!cleaned.ok) return cleaned;
+  if (listNatures().some((item) => natureKey(item.label) === natureKey(cleaned.label))) {
+    return { ok: false, reason: "已有相同性質。" };
+  }
+  const result = getDb().prepare(`INSERT INTO natures (label) VALUES (?)`).run(cleaned.label);
+  const nature = getNature(Number(result.lastInsertRowid));
+  if (!nature) return { ok: false, reason: "無法新增性質。" };
+  return { ok: true, nature };
+}
+
+export function renameNature(
+  id: number,
+  label: string,
+): { ok: true; nature: Nature } | { ok: false; reason: string } {
+  const current = getNature(id);
+  if (!current) return { ok: false, reason: "找不到此性質。" };
+  const cleaned = cleanNatureLabel(label);
+  if (!cleaned.ok) return cleaned;
+  const conflict = listNatures().find(
+    (item) => item.id !== id && natureKey(item.label) === natureKey(cleaned.label),
+  );
+  if (conflict) return { ok: false, reason: "已有相同性質。" };
+  if (cleaned.label === current.label) return { ok: true, nature: current };
+
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(`UPDATE natures SET label = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      cleaned.label,
+      id,
+    );
+    db.prepare(`UPDATE entries SET nature = ?, updated_at = datetime('now') WHERE nature = ?`).run(
+      cleaned.label,
+      current.label,
+    );
+  })();
+  const nature = getNature(id);
+  if (!nature) return { ok: false, reason: "找不到此性質。" };
+  return { ok: true, nature };
+}
+
+export function deleteNature(id: number): { ok: true } | { ok: false; reason: string } {
+  const current = getNature(id);
+  if (!current) return { ok: false, reason: "找不到此性質。" };
+  const count = getDb()
+    .prepare(`SELECT COUNT(*) AS c FROM entries WHERE nature = ?`)
+    .get(current.label) as { c: number };
+  if (count.c > 0) {
+    return {
+      ok: false,
+      reason: `此性質仍有 ${count.c} 筆單據使用，無法刪除。請先改那些單據的性質；已儲存的性質會保留。`,
+    };
+  }
+  getDb().prepare(`DELETE FROM natures WHERE id = ?`).run(id);
+  return { ok: true };
 }
 
 export function deleteEntry(id: number): Entry | undefined {
@@ -393,6 +522,45 @@ export function deleteEntry(id: number): Entry | undefined {
   if (!existing) return undefined;
   getDb().prepare(`DELETE FROM entries WHERE id = ?`).run(id);
   return existing;
+}
+
+function presentEntry(row: Entry): Entry {
+  const reimbursement_date = emptyToNull(row.reimbursement_date);
+  return {
+    ...row,
+    reimbursement_date,
+    claim_status: statusFromReimbursementDate(reimbursement_date),
+  };
+}
+
+function claimFields(
+  reimbursementDate: string | null,
+  existingClaimedAt: string | null,
+  now?: string,
+): { reimbursement_date: string | null; claim_status: Entry["claim_status"]; claimed_at: string | null } {
+  const claim_status = statusFromReimbursementDate(reimbursementDate);
+  return {
+    reimbursement_date: reimbursementDate,
+    claim_status,
+    claimed_at: nextClaimedAt({
+      existingClaimedAt,
+      nextStatus: claim_status,
+      now: now ?? formatHongKongTimestamp(new Date()),
+    }),
+  };
+}
+
+function getNature(id: number): Nature | undefined {
+  return getDb()
+    .prepare(`SELECT id, label, created_at, updated_at FROM natures WHERE id = ?`)
+    .get(id) as Nature | undefined;
+}
+
+function cleanNatureLabel(label: string): { ok: true; label: string } | { ok: false; reason: string } {
+  const trimmed = label.trim();
+  if (!trimmed) return { ok: false, reason: "請輸入性質。" };
+  if ([...trimmed].length > 100) return { ok: false, reason: "性質不可超過 100 字。" };
+  return { ok: true, label: trimmed };
 }
 
 function nextText(value: string | null | undefined, existing: string | null): string | null {
