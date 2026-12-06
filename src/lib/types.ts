@@ -1,0 +1,48 @@
+export type Company = {
+  id: number;
+  name: string;
+  br_number: string | null;
+  tax_id: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Entry = {
+  id: number;
+  company_id: number;
+  company_name?: string;
+  amount: number;
+  currency: string;
+  document_date: string | null;
+  invoice_number: string | null;
+  vendor_name: string | null;
+  description: string | null;
+  file_path: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  extraction_status: "manual" | "extracted" | "unavailable";
+  created_at: string;
+  updated_at: string;
+};
+
+export type ExtractionResult = {
+  company_name: string | null;
+  amount: number | null;
+  currency: string | null;
+  document_date: string | null;
+  invoice_number: string | null;
+  vendor_name: string | null;
+  description: string | null;
+  matched_company_id: number | null;
+  raw_summary: string | null;
+};
+
+export type EntryFilters = {
+  companyId?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  amountMin?: number;
+  amountMax?: number;
+  q?: string;
+};
