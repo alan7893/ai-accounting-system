@@ -1,14 +1,20 @@
+import fs from "node:fs";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
+import { parseIsoDate, resolveClaimDay } from "@/lib/claim-day";
 import { createEntry, getCompany, listEntries } from "@/lib/db";
-import { saveUpload } from "@/lib/storage";
+import { readClaimDayFromImage } from "@/lib/exif-date";
+import { resolveUploadPath, saveUpload } from "@/lib/storage";
+import type { ClaimStatus, MatchMode } from "@/lib/types";
 
 const entrySchema = z.object({
   company_id: z.coerce.number().int().positive(),
   amount: z.coerce.number().finite(),
   currency: z.string().trim().min(1).default("HKD"),
   document_date: z.string().trim().optional().nullable(),
+  nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
+  claim_status: z.enum(["unclaimed", "claimed"]).optional(),
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
@@ -23,14 +29,53 @@ export async function GET(request: Request) {
   const companyId = url.searchParams.get("companyId");
   const amountMin = url.searchParams.get("amountMin");
   const amountMax = url.searchParams.get("amountMax");
+  const matchParam = url.searchParams.get("match");
+  const claimParam = url.searchParams.get("claimStatus");
+
+  let match: MatchMode | undefined;
+  if (matchParam) {
+    if (matchParam !== "filter" && matchParam !== "exact" && matchParam !== "similar") {
+      return jsonError("搜尋方式無效。");
+    }
+    match = matchParam;
+  }
+
+  let claimStatus: ClaimStatus | undefined;
+  if (claimParam) {
+    if (claimParam !== "unclaimed" && claimParam !== "claimed") {
+      return jsonError("報銷狀態無效。");
+    }
+    claimStatus = claimParam;
+  }
+
+  const dateFrom = readFilterDate(url.searchParams.get("dateFrom"), "發票日期");
+  if (!dateFrom.ok) return jsonError(dateFrom.error);
+  const dateTo = readFilterDate(url.searchParams.get("dateTo"), "發票日期");
+  if (!dateTo.ok) return jsonError(dateTo.error);
+  const claimDayFrom = readFilterDate(url.searchParams.get("claimDayFrom"), "報銷日");
+  if (!claimDayFrom.ok) return jsonError(claimDayFrom.error);
+  const claimDayTo = readFilterDate(url.searchParams.get("claimDayTo"), "報銷日");
+  if (!claimDayTo.ok) return jsonError(claimDayTo.error);
+
+  let searchAmount: number | undefined;
+  if (url.searchParams.has("searchAmount")) {
+    const amount = Number(url.searchParams.get("searchAmount"));
+    if (!Number.isFinite(amount)) return jsonError("搜尋金額無效。");
+    searchAmount = amount;
+  }
 
   const entries = listEntries({
     companyId: companyId ? Number(companyId) : undefined,
-    dateFrom: url.searchParams.get("dateFrom") || undefined,
-    dateTo: url.searchParams.get("dateTo") || undefined,
+    dateFrom: dateFrom.value,
+    dateTo: dateTo.value,
+    claimDayFrom: claimDayFrom.value,
+    claimDayTo: claimDayTo.value,
     amountMin: amountMin ? Number(amountMin) : undefined,
     amountMax: amountMax ? Number(amountMax) : undefined,
     q: url.searchParams.get("q") || undefined,
+    claimStatus,
+    match,
+    searchAmount,
   });
 
   return NextResponse.json({ entries });
@@ -53,6 +98,8 @@ export async function POST(request: Request) {
     amount: form.get("amount"),
     currency: form.get("currency") || "HKD",
     document_date: form.get("document_date"),
+    nature: form.get("nature"),
+    claim_status: form.get("claim_status") || "unclaimed",
     invoice_number: form.get("invoice_number"),
     vendor_name: form.get("vendor_name"),
     description: form.get("description"),
@@ -63,6 +110,11 @@ export async function POST(request: Request) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");
   }
 
+  const documentDate = parseIsoDate(parsed.data.document_date ?? "");
+  if (!documentDate.ok) return jsonError("發票日期須為 YYYY-MM-DD。");
+  const manualClaimDay = parseIsoDate(String(form.get("claim_day") ?? ""));
+  if (!manualClaimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
+
   if (!getCompany(parsed.data.company_id)) {
     return jsonError("找不到所選公司。", 404);
   }
@@ -72,6 +124,7 @@ export async function POST(request: Request) {
     fileName: string;
     mimeType: string;
   } | null = null;
+  let imageBytes: Buffer | null = null;
 
   if (file instanceof File && file.size > 0) {
     try {
@@ -81,6 +134,7 @@ export async function POST(request: Request) {
         fileName: saved.fileName,
         mimeType: saved.mimeType,
       };
+      imageBytes = fs.readFileSync(saved.absolutePath);
     } catch (error) {
       return jsonError(error instanceof Error ? error.message : "上傳失敗。");
     }
@@ -89,9 +143,8 @@ export async function POST(request: Request) {
     const existingName = String(form.get("file_name") || "").trim();
     const existingMime = String(form.get("mime_type") || "").trim();
     if (existingPath) {
-      // Reuse a file already stored by /api/extract (no path traversal).
-      const { resolveUploadPath } = await import("@/lib/storage");
-      if (!resolveUploadPath(existingPath)) {
+      const absolute = resolveUploadPath(existingPath);
+      if (!absolute) {
         return jsonError("找不到已上傳的檔案。", 404);
       }
       fileMeta = {
@@ -99,15 +152,39 @@ export async function POST(request: Request) {
         fileName: existingName || existingPath,
         mimeType: existingMime || "application/octet-stream",
       };
+      imageBytes = fs.readFileSync(absolute);
     }
   }
 
+  const manualCleared = form.get("claim_day_cleared") === "1";
+  let exifClaimDay: string | null = null;
+  if (!manualClaimDay.value && !manualCleared && imageBytes) {
+    exifClaimDay = await readClaimDayFromImage(imageBytes);
+  }
+  const claimDay = resolveClaimDay({
+    manualClaimDay: manualClaimDay.value,
+    manualCleared,
+    exifClaimDay,
+  });
+
   const entry = createEntry({
     ...parsed.data,
+    document_date: documentDate.value,
+    claim_day: claimDay,
     file_path: fileMeta?.relativePath ?? null,
     file_name: fileMeta?.fileName ?? null,
     mime_type: fileMeta?.mimeType ?? null,
   });
 
   return NextResponse.json({ entry }, { status: 201 });
+}
+
+function readFilterDate(
+  value: string | null,
+  label: string,
+): { ok: true; value?: string } | { ok: false; error: string } {
+  if (!value) return { ok: true, value: undefined };
+  const parsed = parseIsoDate(value);
+  if (!parsed.ok || !parsed.value) return { ok: false, error: `${label}須為 YYYY-MM-DD。` };
+  return { ok: true, value: parsed.value };
 }

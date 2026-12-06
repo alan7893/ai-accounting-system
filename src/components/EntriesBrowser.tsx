@@ -1,12 +1,34 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import type { Company, Entry } from "@/lib/types";
+import { FormEvent, useMemo, useState } from "react";
+import type { ClaimStatus, Company, Entry, MatchMode } from "@/lib/types";
 
 type Props = {
   companies: Company[];
   initialEntries: Entry[];
+};
+
+type Draft = {
+  company_id: string;
+  amount: string;
+  currency: string;
+  document_date: string;
+  claim_day: string;
+  nature: string;
+  claim_status: ClaimStatus;
+  invoice_number: string;
+  vendor_name: string;
+  description: string;
+};
+
+const MODE_HINT: Record<MatchMode, string> = {
+  filter:
+    "一般篩選：公司、發票日期、報銷日、金額範圍、報銷狀態與關鍵字可一併使用。關鍵字比對商戶、發票號碼、說明、公司名稱或性質（包含即可）。",
+  exact:
+    "完全相符：字句須與公司名稱、性質、商戶、發票號碼或說明完全相同（忽略英文大小寫）；金額須與輸入金額完全相同。上方的公司、日期與金額範圍仍然生效。",
+  similar:
+    "相近：公司名稱或性質相近即可。若填搜尋金額，單據金額須在 ±10% 以內，而且最少容許相差 $1。其他篩選仍然生效。",
 };
 
 function formatAmount(amount: number, currency: string) {
@@ -16,16 +38,49 @@ function formatAmount(amount: number, currency: string) {
   })}`;
 }
 
+function formatClaimedAt(value: string | null) {
+  if (!value) return null;
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+  return match ? `${match[1]} ${match[2]}` : value;
+}
+
+function claimLabel(status: ClaimStatus) {
+  return status === "claimed" ? "已報銷" : "未報銷";
+}
+
+function draftFromEntry(entry: Entry): Draft {
+  return {
+    company_id: String(entry.company_id),
+    amount: String(entry.amount),
+    currency: entry.currency,
+    document_date: entry.document_date || "",
+    claim_day: entry.claim_day || "",
+    nature: entry.nature || "",
+    claim_status: entry.claim_status,
+    invoice_number: entry.invoice_number || "",
+    vendor_name: entry.vendor_name || "",
+    description: entry.description || "",
+  };
+}
+
 export function EntriesBrowser({ companies, initialEntries }: Props) {
   const [companyId, setCompanyId] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [claimDayFrom, setClaimDayFrom] = useState("");
+  const [claimDayTo, setClaimDayTo] = useState("");
   const [amountMin, setAmountMin] = useState("");
   const [amountMax, setAmountMax] = useState("");
   const [q, setQ] = useState("");
+  const [searchAmount, setSearchAmount] = useState("");
+  const [claimStatus, setClaimStatus] = useState("");
+  const [match, setMatch] = useState<MatchMode>("filter");
   const [entries, setEntries] = useState(initialEntries);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const total = useMemo(
     () => entries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0),
@@ -37,12 +92,17 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
     setError(null);
     try {
       const params = new URLSearchParams();
+      params.set("match", match);
       if (companyId) params.set("companyId", companyId);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
+      if (claimDayFrom) params.set("claimDayFrom", claimDayFrom);
+      if (claimDayTo) params.set("claimDayTo", claimDayTo);
       if (amountMin) params.set("amountMin", amountMin);
       if (amountMax) params.set("amountMax", amountMax);
+      if (claimStatus) params.set("claimStatus", claimStatus);
       if (q.trim()) params.set("q", q.trim());
+      if (match !== "filter" && searchAmount !== "") params.set("searchAmount", searchAmount);
       const res = await fetch(`/api/entries?${params.toString()}`);
       const data = (await res.json()) as { entries?: Entry[]; error?: string };
       if (!res.ok) {
@@ -65,34 +125,81 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
       setError(data.error || "刪除失敗。");
       return;
     }
-    setEntries((prev) => prev.filter((e) => e.id !== id));
+    setEntries((prev) => prev.filter((entry) => entry.id !== id));
+    if (editingId === id) {
+      setEditingId(null);
+      setDraft(null);
+    }
+  }
+
+  async function onToggleClaim(entry: Entry) {
+    setBusyId(entry.id);
+    setError(null);
+    const next: ClaimStatus = entry.claim_status === "claimed" ? "unclaimed" : "claimed";
+    try {
+      const res = await fetch(`/api/entries/${entry.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ claim_status: next }),
+      });
+      const data = (await res.json()) as { entry?: Entry; error?: string };
+      if (!res.ok || !data.entry) {
+        setError(data.error || "未能更新報銷狀態。");
+        return;
+      }
+      setEntries((prev) => prev.map((item) => (item.id === entry.id ? data.entry! : item)));
+    } catch {
+      setError("無法連線到伺服器。");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onSaveEdit(event: FormEvent) {
+    event.preventDefault();
+    if (!draft || editingId === null) return;
+    setBusyId(editingId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/entries/${editingId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          company_id: Number(draft.company_id),
+          amount: Number(draft.amount),
+          currency: draft.currency,
+          document_date: draft.document_date,
+          claim_day: draft.claim_day,
+          nature: draft.nature,
+          claim_status: draft.claim_status,
+          invoice_number: draft.invoice_number,
+          vendor_name: draft.vendor_name,
+          description: draft.description,
+        }),
+      });
+      const data = (await res.json()) as { entry?: Entry; error?: string };
+      if (!res.ok || !data.entry) {
+        setError(data.error || "儲存失敗。");
+        return;
+      }
+      setEntries((prev) => prev.map((item) => (item.id === data.entry!.id ? data.entry! : item)));
+      setEditingId(null);
+      setDraft(null);
+    } catch {
+      setError("無法連線到伺服器。");
+    } finally {
+      setBusyId(null);
+    }
   }
 
   return (
     <div style={{ display: "grid", gap: "1.1rem" }}>
       <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            gap: "1rem",
-            flexWrap: "wrap",
-            alignItems: "end",
-            marginBottom: "1rem",
-          }}
-        >
+        <div className="page-head">
           <div>
-            <h1
-              style={{
-                margin: 0,
-                fontFamily: "var(--font-display), serif",
-                fontSize: "1.7rem",
-              }}
-            >
-              單據列表
-            </h1>
-            <p style={{ margin: "0.35rem 0 0", color: "var(--muted)" }}>
-              依公司、日期、金額篩選；點檔案可查看原圖／PDF。
+            <h1 className="page-title">單據列表</h1>
+            <p className="page-lead">
+              發票日期是單據上的日期；報銷日是拍照當天。報銷狀態另外記錄未報銷或已報銷。
             </p>
           </div>
           <Link className="btn btn-primary" href="/entries/new">
@@ -100,13 +207,30 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
           </Link>
         </div>
 
-        <div
-          style={{
-            display: "grid",
-            gap: "0.75rem",
-            gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
-          }}
-        >
+        <div className="mode-switch" role="group" aria-label="搜尋方式">
+          {(
+            [
+              ["filter", "一般篩選"],
+              ["exact", "完全相符"],
+              ["similar", "相近"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className="btn btn-secondary"
+              aria-pressed={match === value}
+              onClick={() => setMatch(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="field-note" style={{ marginTop: "0.7rem" }}>
+          {MODE_HINT[match]}
+        </p>
+
+        <div className="form-grid" style={{ marginTop: "0.9rem" }}>
           <div className="field">
             <label htmlFor="filter-company">公司</label>
             <select
@@ -115,15 +239,27 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
               onChange={(e) => setCompanyId(e.target.value)}
             >
               <option value="">全部</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name}
                 </option>
               ))}
             </select>
           </div>
           <div className="field">
-            <label htmlFor="date-from">日期由</label>
+            <label htmlFor="filter-claim">報銷狀態</label>
+            <select
+              id="filter-claim"
+              value={claimStatus}
+              onChange={(e) => setClaimStatus(e.target.value)}
+            >
+              <option value="">全部</option>
+              <option value="unclaimed">未報銷</option>
+              <option value="claimed">已報銷</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="date-from">發票日期由</label>
             <input
               id="date-from"
               type="date"
@@ -132,7 +268,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
             />
           </div>
           <div className="field">
-            <label htmlFor="date-to">日期至</label>
+            <label htmlFor="date-to">發票日期至</label>
             <input
               id="date-to"
               type="date"
@@ -141,10 +277,29 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
             />
           </div>
           <div className="field">
+            <label htmlFor="claim-day-from">報銷日由</label>
+            <input
+              id="claim-day-from"
+              type="date"
+              value={claimDayFrom}
+              onChange={(e) => setClaimDayFrom(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="claim-day-to">報銷日至</label>
+            <input
+              id="claim-day-to"
+              type="date"
+              value={claimDayTo}
+              onChange={(e) => setClaimDayTo(e.target.value)}
+            />
+          </div>
+          <div className="field">
             <label htmlFor="amount-min">金額由</label>
             <input
               id="amount-min"
               type="number"
+              inputMode="decimal"
               step="0.01"
               value={amountMin}
               onChange={(e) => setAmountMin(e.target.value)}
@@ -155,20 +310,39 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
             <input
               id="amount-max"
               type="number"
+              inputMode="decimal"
               step="0.01"
               value={amountMax}
               onChange={(e) => setAmountMax(e.target.value)}
             />
           </div>
           <div className="field">
-            <label htmlFor="q">關鍵字</label>
+            <label htmlFor="q">{match === "filter" ? "關鍵字" : "字句"}</label>
             <input
               id="q"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="商戶／發票號／說明"
+              placeholder={
+                match === "similar" ? "公司名稱或性質" : match === "exact" ? "完整字句" : "商戶／發票號／說明／性質"
+              }
             />
           </div>
+          {match !== "filter" ? (
+            <div className="field">
+              <label htmlFor="search-amount">搜尋金額</label>
+              <input
+                id="search-amount"
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                value={searchAmount}
+                onChange={(e) => setSearchAmount(e.target.value)}
+              />
+              <p className="field-note">
+                {match === "exact" ? "須完全相同。" : "容許 ±10%，最少相差 $1。"}
+              </p>
+            </div>
+          ) : null}
         </div>
         <div style={{ marginTop: "0.9rem", display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
           <button className="btn btn-primary" type="button" onClick={applyFilters} disabled={loading}>
@@ -181,9 +355,14 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
               setCompanyId("");
               setDateFrom("");
               setDateTo("");
+              setClaimDayFrom("");
+              setClaimDayTo("");
               setAmountMin("");
               setAmountMax("");
               setQ("");
+              setSearchAmount("");
+              setClaimStatus("");
+              setMatch("filter");
               setEntries(initialEntries);
               setError(null);
             }}
@@ -195,15 +374,7 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
       </section>
 
       <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            gap: "0.8rem",
-            flexWrap: "wrap",
-            marginBottom: "0.8rem",
-          }}
-        >
+        <div className="page-head" style={{ marginBottom: "0.8rem" }}>
           <strong>共 {entries.length} 筆</strong>
           <span style={{ color: "var(--muted)" }}>
             目前列表金額合計（未換匯）：{total.toLocaleString("zh-HK", { minimumFractionDigits: 2 })}
@@ -211,62 +382,221 @@ export function EntriesBrowser({ companies, initialEntries }: Props) {
         </div>
 
         {entries.length === 0 ? (
-          <div className="banner">尚無單據。可先建立公司，再新增並上傳收據。</div>
+          <div className="banner">
+            {initialEntries.length === 0
+              ? "尚無單據。可先建立公司，再新增並上傳收據。"
+              : "沒有符合的單據。可放寬篩選，或改用完全相符／相近。"}
+          </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>日期</th>
-                  <th>公司</th>
-                  <th>金額</th>
-                  <th className="hide-sm">商戶</th>
-                  <th>檔案</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>{entry.document_date || "—"}</td>
-                    <td>
+          <div className="entry-list">
+            {entries.map((entry) => {
+              const claimedAt = formatClaimedAt(entry.claimed_at);
+              const editing = editingId === entry.id && draft;
+              return (
+                <article key={entry.id} className="entry-card">
+                  <header className="entry-card-head">
+                    <div>
                       <strong>{entry.company_name}</strong>
                       {entry.invoice_number ? (
-                        <div style={{ color: "var(--muted)", fontSize: "0.82rem" }}>
-                          #{entry.invoice_number}
-                        </div>
+                        <div className="field-note">#{entry.invoice_number}</div>
                       ) : null}
-                    </td>
-                    <td>{formatAmount(entry.amount, entry.currency)}</td>
-                    <td className="hide-sm">{entry.vendor_name || "—"}</td>
-                    <td>
-                      {entry.file_path ? (
-                        <a
-                          href={`/api/files/${encodeURIComponent(entry.file_path)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: "var(--brand-deep)", textDecoration: "underline" }}
-                        >
-                          {entry.file_name || "查看"}
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-danger"
-                        onClick={() => onDelete(entry.id)}
-                        style={{ padding: "0.45rem 0.7rem" }}
-                      >
-                        刪除
+                    </div>
+                    <span className={`claim-pill ${entry.claim_status}`}>
+                      {claimLabel(entry.claim_status)}
+                    </span>
+                  </header>
+                  <dl className="entry-meta">
+                    <div>
+                      <dt>發票日期</dt>
+                      <dd>{entry.document_date || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt>報銷日</dt>
+                      <dd>{entry.claim_day || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt>金額</dt>
+                      <dd>{formatAmount(entry.amount, entry.currency)}</dd>
+                    </div>
+                    <div>
+                      <dt>性質</dt>
+                      <dd>{entry.nature || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt>商戶</dt>
+                      <dd>{entry.vendor_name || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt>檔案</dt>
+                      <dd>
+                        {entry.file_path ? (
+                          <a
+                            href={`/api/files/${encodeURIComponent(entry.file_path)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {entry.file_name || "查看"}
+                          </a>
+                        ) : (
+                          "—"
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                  {entry.description ? <p className="field-note">{entry.description}</p> : null}
+                  {claimedAt ? (
+                    <p className="field-note">
+                      首次報銷時間：{claimedAt}。之後再切換報銷狀態也不會改寫。
+                    </p>
+                  ) : null}
+                  <div className="entry-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={busyId === entry.id}
+                      onClick={() => onToggleClaim(entry)}
+                    >
+                      {entry.claim_status === "claimed" ? "改回未報銷" : "標為已報銷"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        if (editingId === entry.id) {
+                          setEditingId(null);
+                          setDraft(null);
+                          return;
+                        }
+                        setEditingId(entry.id);
+                        setDraft(draftFromEntry(entry));
+                      }}
+                    >
+                      {editing ? "取消修改" : "修改"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => onDelete(entry.id)}
+                    >
+                      刪除
+                    </button>
+                  </div>
+                  {editing ? (
+                    <form className="edit-form" onSubmit={onSaveEdit}>
+                      <div className="form-grid">
+                        <div className="field">
+                          <label htmlFor={`company-${entry.id}`}>公司</label>
+                          <select
+                            id={`company-${entry.id}`}
+                            value={draft.company_id}
+                            onChange={(e) => setDraft({ ...draft, company_id: e.target.value })}
+                          >
+                            {companies.map((company) => (
+                              <option key={company.id} value={company.id}>
+                                {company.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`amount-${entry.id}`}>金額</label>
+                          <input
+                            id={`amount-${entry.id}`}
+                            type="number"
+                            inputMode="decimal"
+                            step="0.01"
+                            value={draft.amount}
+                            onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`currency-${entry.id}`}>貨幣</label>
+                          <input
+                            id={`currency-${entry.id}`}
+                            value={draft.currency}
+                            onChange={(e) =>
+                              setDraft({ ...draft, currency: e.target.value.toUpperCase() })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`doc-${entry.id}`}>發票日期</label>
+                          <input
+                            id={`doc-${entry.id}`}
+                            type="date"
+                            value={draft.document_date}
+                            onChange={(e) => setDraft({ ...draft, document_date: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`day-${entry.id}`}>報銷日</label>
+                          <input
+                            id={`day-${entry.id}`}
+                            type="date"
+                            value={draft.claim_day}
+                            onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`nature-${entry.id}`}>性質</label>
+                          <input
+                            id={`nature-${entry.id}`}
+                            value={draft.nature}
+                            maxLength={100}
+                            onChange={(e) => setDraft({ ...draft, nature: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`status-${entry.id}`}>報銷狀態</label>
+                          <select
+                            id={`status-${entry.id}`}
+                            value={draft.claim_status}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                claim_status: e.target.value as ClaimStatus,
+                              })
+                            }
+                          >
+                            <option value="unclaimed">未報銷</option>
+                            <option value="claimed">已報銷</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`invoice-${entry.id}`}>發票／收據號碼</label>
+                          <input
+                            id={`invoice-${entry.id}`}
+                            value={draft.invoice_number}
+                            onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`vendor-${entry.id}`}>商戶</label>
+                          <input
+                            id={`vendor-${entry.id}`}
+                            value={draft.vendor_name}
+                            onChange={(e) => setDraft({ ...draft, vendor_name: e.target.value })}
+                          />
+                        </div>
+                        <div className="field" style={{ gridColumn: "1 / -1" }}>
+                          <label htmlFor={`desc-${entry.id}`}>說明</label>
+                          <textarea
+                            id={`desc-${entry.id}`}
+                            rows={2}
+                            value={draft.description}
+                            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                      <button className="btn btn-primary" type="submit" disabled={busyId === entry.id}>
+                        {busyId === entry.id ? "儲存中…" : "儲存修改"}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </form>
+                  ) : null}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>

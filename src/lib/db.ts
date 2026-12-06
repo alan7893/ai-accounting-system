@@ -1,8 +1,19 @@
 import Database from "better-sqlite3";
+import { formatHongKongTimestamp } from "@/lib/claim-day";
+import { nextClaimedAt } from "@/lib/claim";
 import { ensureDataDirs, getDbPath } from "@/lib/paths";
-import type { Company, Entry, EntryFilters } from "@/lib/types";
+import { matchesTextAndAmount } from "@/lib/search";
+import type { ClaimStatus, Company, Entry, EntryFilters } from "@/lib/types";
 
 let dbInstance: Database.Database | null = null;
+
+const ENTRY_COLUMNS = `
+  e.id, e.company_id, c.name AS company_name, e.amount, e.currency,
+  e.document_date, e.claim_day, e.nature, e.claim_status, e.claimed_at,
+  e.invoice_number, e.vendor_name, e.description,
+  e.file_path, e.file_name, e.mime_type, e.extraction_status,
+  e.created_at, e.updated_at
+`;
 
 function migrate(db: Database.Database): void {
   db.exec(`
@@ -22,6 +33,10 @@ function migrate(db: Database.Database): void {
       amount REAL NOT NULL,
       currency TEXT NOT NULL DEFAULT 'HKD',
       document_date TEXT,
+      claim_day TEXT,
+      nature TEXT,
+      claim_status TEXT NOT NULL DEFAULT 'unclaimed',
+      claimed_at TEXT,
       invoice_number TEXT,
       vendor_name TEXT,
       description TEXT,
@@ -37,6 +52,34 @@ function migrate(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(document_date);
     CREATE INDEX IF NOT EXISTS idx_entries_amount ON entries(amount);
   `);
+
+  ensureColumn(db, "entries", "claim_day", "claim_day TEXT");
+  ensureColumn(db, "entries", "nature", "nature TEXT");
+  ensureColumn(db, "entries", "claim_status", "claim_status TEXT NOT NULL DEFAULT 'unclaimed'");
+  ensureColumn(db, "entries", "claimed_at", "claimed_at TEXT");
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_entries_claim_day ON entries(claim_day);
+    CREATE INDEX IF NOT EXISTS idx_entries_claim ON entries(claim_status);
+  `);
+}
+
+function ensureColumn(
+  db: Database.Database,
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((item) => item.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+  }
+}
+
+export function closeDb(): void {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
 }
 
 export function getDb(): Database.Database {
@@ -137,6 +180,7 @@ export function deleteCompany(id: number): { ok: true } | { ok: false; reason: s
 export function listEntries(filters: EntryFilters = {}): Entry[] {
   const where: string[] = [];
   const params: Record<string, unknown> = {};
+  const mode = filters.match ?? "filter";
 
   if (filters.companyId) {
     where.push("e.company_id = @companyId");
@@ -150,6 +194,14 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
     where.push("e.document_date <= @dateTo");
     params.dateTo = filters.dateTo;
   }
+  if (filters.claimDayFrom) {
+    where.push("e.claim_day >= @claimDayFrom");
+    params.claimDayFrom = filters.claimDayFrom;
+  }
+  if (filters.claimDayTo) {
+    where.push("e.claim_day <= @claimDayTo");
+    params.claimDayTo = filters.claimDayTo;
+  }
   if (filters.amountMin !== undefined && !Number.isNaN(filters.amountMin)) {
     where.push("e.amount >= @amountMin");
     params.amountMin = filters.amountMin;
@@ -158,34 +210,40 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
     where.push("e.amount <= @amountMax");
     params.amountMax = filters.amountMax;
   }
-  if (filters.q?.trim()) {
+  if (filters.claimStatus === "unclaimed" || filters.claimStatus === "claimed") {
+    where.push("e.claim_status = @claimStatus");
+    params.claimStatus = filters.claimStatus;
+  }
+  if (mode === "filter" && filters.q?.trim()) {
     where.push(
-      `(e.vendor_name LIKE @q OR e.invoice_number LIKE @q OR e.description LIKE @q OR c.name LIKE @q)`,
+      `(e.vendor_name LIKE @q OR e.invoice_number LIKE @q OR e.description LIKE @q OR e.nature LIKE @q OR c.name LIKE @q)`,
     );
     params.q = `%${filters.q.trim()}%`;
   }
 
   const sql = `
-    SELECT e.id, e.company_id, c.name AS company_name, e.amount, e.currency,
-           e.document_date, e.invoice_number, e.vendor_name, e.description,
-           e.file_path, e.file_name, e.mime_type, e.extraction_status,
-           e.created_at, e.updated_at
+    SELECT ${ENTRY_COLUMNS}
     FROM entries e
     JOIN companies c ON c.id = e.company_id
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ORDER BY COALESCE(e.document_date, e.created_at) DESC, e.id DESC
   `;
 
-  return getDb().prepare(sql).all(params) as Entry[];
+  const rows = getDb().prepare(sql).all(params) as Entry[];
+  if (mode !== "exact" && mode !== "similar") return rows;
+  return rows.filter((entry) =>
+    matchesTextAndAmount(entry, {
+      mode,
+      wording: filters.q,
+      amount: filters.searchAmount,
+    }),
+  );
 }
 
 export function getEntry(id: number): Entry | undefined {
   return getDb()
     .prepare(
-      `SELECT e.id, e.company_id, c.name AS company_name, e.amount, e.currency,
-              e.document_date, e.invoice_number, e.vendor_name, e.description,
-              e.file_path, e.file_name, e.mime_type, e.extraction_status,
-              e.created_at, e.updated_at
+      `SELECT ${ENTRY_COLUMNS}
        FROM entries e
        JOIN companies c ON c.id = e.company_id
        WHERE e.id = ?`,
@@ -198,6 +256,9 @@ export function createEntry(input: {
   amount: number;
   currency: string;
   document_date?: string | null;
+  claim_day?: string | null;
+  nature?: string | null;
+  claim_status?: ClaimStatus;
   invoice_number?: string | null;
   vendor_name?: string | null;
   description?: string | null;
@@ -205,15 +266,24 @@ export function createEntry(input: {
   file_name?: string | null;
   mime_type?: string | null;
   extraction_status?: Entry["extraction_status"];
+  now?: string;
 }): Entry {
+  const claimStatus = input.claim_status === "claimed" ? "claimed" : "unclaimed";
+  const claimedAt = nextClaimedAt({
+    existingClaimedAt: null,
+    nextStatus: claimStatus,
+    now: input.now ?? formatHongKongTimestamp(new Date()),
+  });
   const result = getDb()
     .prepare(
       `INSERT INTO entries (
-         company_id, amount, currency, document_date, invoice_number,
-         vendor_name, description, file_path, file_name, mime_type, extraction_status
+         company_id, amount, currency, document_date, claim_day, nature,
+         claim_status, claimed_at, invoice_number, vendor_name, description,
+         file_path, file_name, mime_type, extraction_status
        ) VALUES (
-         @company_id, @amount, @currency, @document_date, @invoice_number,
-         @vendor_name, @description, @file_path, @file_name, @mime_type, @extraction_status
+         @company_id, @amount, @currency, @document_date, @claim_day, @nature,
+         @claim_status, @claimed_at, @invoice_number, @vendor_name, @description,
+         @file_path, @file_name, @mime_type, @extraction_status
        )`,
     )
     .run({
@@ -221,6 +291,10 @@ export function createEntry(input: {
       amount: input.amount,
       currency: (input.currency || "HKD").trim().toUpperCase(),
       document_date: emptyToNull(input.document_date),
+      claim_day: emptyToNull(input.claim_day),
+      nature: emptyToNull(input.nature),
+      claim_status: claimStatus,
+      claimed_at: claimedAt,
       invoice_number: emptyToNull(input.invoice_number),
       vendor_name: emptyToNull(input.vendor_name),
       description: emptyToNull(input.description),
@@ -239,13 +313,23 @@ export function updateEntry(
     amount: number;
     currency: string;
     document_date?: string | null;
+    claim_day?: string | null;
+    nature?: string | null;
+    claim_status?: ClaimStatus;
     invoice_number?: string | null;
     vendor_name?: string | null;
     description?: string | null;
+    now?: string;
   },
 ): Entry | undefined {
   const existing = getEntry(id);
   if (!existing) return undefined;
+  const claimStatus = input.claim_status ?? existing.claim_status;
+  const claimedAt = nextClaimedAt({
+    existingClaimedAt: existing.claimed_at,
+    nextStatus: claimStatus,
+    now: input.now ?? formatHongKongTimestamp(new Date()),
+  });
   getDb()
     .prepare(
       `UPDATE entries
@@ -253,6 +337,10 @@ export function updateEntry(
            amount = @amount,
            currency = @currency,
            document_date = @document_date,
+           claim_day = @claim_day,
+           nature = @nature,
+           claim_status = @claim_status,
+           claimed_at = @claimed_at,
            invoice_number = @invoice_number,
            vendor_name = @vendor_name,
            description = @description,
@@ -264,11 +352,39 @@ export function updateEntry(
       company_id: input.company_id,
       amount: input.amount,
       currency: (input.currency || "HKD").trim().toUpperCase(),
-      document_date: emptyToNull(input.document_date),
-      invoice_number: emptyToNull(input.invoice_number),
-      vendor_name: emptyToNull(input.vendor_name),
-      description: emptyToNull(input.description),
+      document_date: nextText(input.document_date, existing.document_date),
+      claim_day: nextText(input.claim_day, existing.claim_day),
+      nature: nextText(input.nature, existing.nature),
+      claim_status: claimStatus,
+      claimed_at: claimedAt,
+      invoice_number: nextText(input.invoice_number, existing.invoice_number),
+      vendor_name: nextText(input.vendor_name, existing.vendor_name),
+      description: nextText(input.description, existing.description),
     });
+  return getEntry(id);
+}
+
+export function setClaimStatus(
+  id: number,
+  claimStatus: ClaimStatus,
+  now = formatHongKongTimestamp(new Date()),
+): Entry | undefined {
+  const existing = getEntry(id);
+  if (!existing) return undefined;
+  const claimedAt = nextClaimedAt({
+    existingClaimedAt: existing.claimed_at,
+    nextStatus: claimStatus,
+    now,
+  });
+  getDb()
+    .prepare(
+      `UPDATE entries
+       SET claim_status = @claim_status,
+           claimed_at = @claimed_at,
+           updated_at = datetime('now')
+       WHERE id = @id`,
+    )
+    .run({ id, claim_status: claimStatus, claimed_at: claimedAt });
   return getEntry(id);
 }
 
@@ -277,6 +393,11 @@ export function deleteEntry(id: number): Entry | undefined {
   if (!existing) return undefined;
   getDb().prepare(`DELETE FROM entries WHERE id = ?`).run(id);
   return existing;
+}
+
+function nextText(value: string | null | undefined, existing: string | null): string | null {
+  if (value === undefined) return existing;
+  return emptyToNull(value);
 }
 
 function emptyToNull(value?: string | null): string | null {

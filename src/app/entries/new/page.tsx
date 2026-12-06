@@ -21,7 +21,7 @@ export default function NewEntryPage() {
           新增單據
         </h1>
         <p style={{ margin: "0 0 1.1rem", color: "var(--muted)" }}>
-          上傳後可自動辨識；請核對公司與金額等欄位再儲存。
+          發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。性質要自己填。沒有自動辨識時可全部手動填寫，有的話也要先核對再儲存。
         </p>
         <EntryComposer
           companies={companies}
