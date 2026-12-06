@@ -53,6 +53,7 @@ export async function extractFromDocument(params: {
   const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
+  // 性質 and 報銷日 stay manual. Do not ask the model to classify a receipt or invent a capture date.
   const prompt = `你是香港私人帳簿助手。請從收據／發票影像擷取欄位，並以 JSON 回傳（不要 markdown）。
 欄位：
 - company_name: 文件所屬公司名稱（買家／本公司），若無法判斷則 null

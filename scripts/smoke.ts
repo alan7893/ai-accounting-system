@@ -36,6 +36,10 @@ async function main() {
     amount: 128.5,
     currency: "HKD",
     document_date: "2026-03-01",
+    claim_day: "2026-03-02",
+    nature: "交通",
+    claim_status: "claimed",
+    now: "2026-03-02T09:30:00+08:00",
     invoice_number: "SMOKE-001",
     vendor_name: "測試商戶",
     description: "煙測單據",
@@ -45,6 +49,16 @@ async function main() {
     extraction_status: "manual",
   });
 
+  if (entry.document_date !== "2026-03-01" || entry.claim_day !== "2026-03-02") {
+    throw new Error("Smoke failed: invoice date and Claim day were conflated.");
+  }
+  if (entry.claim_status !== "claimed" || entry.claimed_at !== "2026-03-02T09:30:00+08:00") {
+    throw new Error("Smoke failed: first claim time was not recorded.");
+  }
+  if (entry.nature !== "交通") {
+    throw new Error("Smoke failed: nature was not stored.");
+  }
+
   const filtered = listEntries({
     companyId: company.id,
     dateFrom: "2026-03-01",
@@ -52,6 +66,20 @@ async function main() {
     amountMin: 100,
     amountMax: 200,
   });
+  const claimDayOnly = listEntries({
+    claimDayFrom: "2026-03-02",
+    claimDayTo: "2026-03-02",
+  });
+  const invoiceOnClaimDay = listEntries({
+    dateFrom: "2026-03-02",
+    dateTo: "2026-03-02",
+  });
+  if (!claimDayOnly.some((item) => item.id === entry.id)) {
+    throw new Error("Smoke failed: Claim day filter missed the entry.");
+  }
+  if (invoiceOnClaimDay.some((item) => item.id === entry.id)) {
+    throw new Error("Smoke failed: invoice date filter matched Claim day.");
+  }
 
   const found = filtered.some((e) => e.id === entry.id && e.file_path === fileName);
   if (!found) {

@@ -2,7 +2,7 @@
 
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Company } from "@/lib/types";
+import type { ClaimStatus, Company } from "@/lib/types";
 
 type Props = {
   companies: Company[];
@@ -16,6 +16,8 @@ type StoredFile = {
   mimeType: string;
 };
 
+type ClaimDaySource = "empty" | "exif" | "user";
+
 export function EntryComposer({
   companies,
   extractionAvailable,
@@ -23,6 +25,8 @@ export function EntryComposer({
 }: Props) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const claimDaySourceRef = useRef<ClaimDaySource>("empty");
+  const claimDayRequest = useRef(0);
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -34,6 +38,11 @@ export function EntryComposer({
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("HKD");
   const [documentDate, setDocumentDate] = useState("");
+  const [claimDay, setClaimDay] = useState("");
+  const [claimDaySource, setClaimDaySource] = useState<ClaimDaySource>("empty");
+  const [claimDayHint, setClaimDayHint] = useState<string | null>(null);
+  const [nature, setNature] = useState("");
+  const [claimStatus, setClaimStatus] = useState<ClaimStatus>("unclaimed");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [vendorName, setVendorName] = useState("");
   const [description, setDescription] = useState("");
@@ -51,12 +60,48 @@ export function EntryComposer({
     [companyId, amount],
   );
 
+  function rememberClaimDaySource(source: ClaimDaySource) {
+    claimDaySourceRef.current = source;
+    setClaimDaySource(source);
+  }
+
   function assignFile(next: File | null) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(next);
     setStoredFile(null);
     setSummary(null);
     setPreviewUrl(next && next.type.startsWith("image/") ? URL.createObjectURL(next) : null);
+    if (next) void loadClaimDay(next);
+  }
+
+  async function loadClaimDay(next: File) {
+    const requestId = ++claimDayRequest.current;
+    setClaimDayHint("正在讀取拍攝日期…");
+    try {
+      const form = new FormData();
+      form.append("file", next);
+      const res = await fetch("/api/claim-day", { method: "POST", body: form });
+      const data = (await res.json()) as { claim_day?: string | null; error?: string };
+      if (requestId !== claimDayRequest.current) return;
+      if (!res.ok) {
+        setClaimDayHint(data.error || "未能讀取拍攝日期，請手動填寫報銷日。");
+        return;
+      }
+      if (data.claim_day) {
+        setClaimDay(data.claim_day);
+        rememberClaimDaySource("exif");
+        setClaimDayHint("已從相片 EXIF 讀取報銷日（香港時間）。可修改。這不是發票上的日期，也不是已報銷狀態。");
+        return;
+      }
+      if (claimDaySourceRef.current !== "user") {
+        setClaimDay("");
+        rememberClaimDaySource("empty");
+      }
+      setClaimDayHint("此檔案沒有 EXIF 拍攝日期，請手動填寫報銷日。不會用檔案儲存時間。");
+    } catch {
+      if (requestId !== claimDayRequest.current) return;
+      setClaimDayHint("未能讀取拍攝日期，請手動填寫報銷日。");
+    }
   }
 
   async function runExtract() {
@@ -124,7 +169,7 @@ export function EntryComposer({
       if (ex.description) setDescription(ex.description);
       setSummary(ex.raw_summary);
       setExtractionStatus("extracted");
-      setInfo("已完成自動辨識，請核對後再儲存。");
+      setInfo("已完成自動辨識。請核對發票日期與金額；報銷日和性質不會自動填寫。");
     } catch {
       setError("無法連線到辨識服務。");
     } finally {
@@ -144,6 +189,10 @@ export function EntryComposer({
       form.append("amount", amount);
       form.append("currency", currency);
       form.append("document_date", documentDate);
+      form.append("claim_day", claimDay);
+      form.append("claim_day_cleared", claimDaySource === "user" && !claimDay ? "1" : "0");
+      form.append("nature", nature);
+      form.append("claim_status", claimStatus);
       form.append("invoice_number", invoiceNumber);
       form.append("vendor_name", vendorName);
       form.append("description", description);
@@ -271,13 +320,7 @@ export function EntryComposer({
       {info ? <div className="banner ok">{info}</div> : null}
       {error ? <div className="banner err">{error}</div> : null}
 
-      <div
-        style={{
-          display: "grid",
-          gap: "0.85rem",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-        }}
-      >
+      <div className="form-grid">
         <div className="field">
           <label htmlFor="company">所屬公司 *</label>
           <select
@@ -298,6 +341,7 @@ export function EntryComposer({
           <input
             id="amount"
             type="number"
+            inputMode="decimal"
             step="0.01"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
@@ -313,13 +357,52 @@ export function EntryComposer({
           />
         </div>
         <div className="field">
-          <label htmlFor="date">文件日期</label>
+          <label htmlFor="date">發票日期</label>
           <input
             id="date"
             type="date"
             value={documentDate}
             onChange={(e) => setDocumentDate(e.target.value)}
           />
+          <p className="field-note">單據上印的日期。</p>
+        </div>
+        <div className="field">
+          <label htmlFor="claim-day">報銷日</label>
+          <input
+            id="claim-day"
+            type="date"
+            value={claimDay}
+            onChange={(e) => {
+              setClaimDay(e.target.value);
+              rememberClaimDaySource("user");
+            }}
+          />
+          <p className="field-note">
+            相片拍攝當日（香港時間）。沒有 EXIF 就自己填。不會用檔案儲存時間，也不是已報銷狀態。
+          </p>
+          {claimDayHint ? <p className="field-note">{claimDayHint}</p> : null}
+        </div>
+        <div className="field">
+          <label htmlFor="nature">性質</label>
+          <input
+            id="nature"
+            value={nature}
+            maxLength={100}
+            onChange={(e) => setNature(e.target.value)}
+            placeholder="自己填寫，不會自動分類"
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="claim-status">報銷狀態</label>
+          <select
+            id="claim-status"
+            value={claimStatus}
+            onChange={(e) => setClaimStatus(e.target.value as ClaimStatus)}
+          >
+            <option value="unclaimed">未報銷</option>
+            <option value="claimed">已報銷</option>
+          </select>
+          <p className="field-note">首次標成已報銷時會記下時間，之後再切換也不會改寫。</p>
         </div>
         <div className="field">
           <label htmlFor="invoice">發票／收據號碼</label>

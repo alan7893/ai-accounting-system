@@ -8,6 +8,10 @@ export type Company = {
   updated_at: string;
 };
 
+export type ClaimStatus = "unclaimed" | "claimed";
+
+export type MatchMode = "filter" | "exact" | "similar";
+
 export type Entry = {
   id: number;
   company_id: number;
@@ -15,6 +19,10 @@ export type Entry = {
   amount: number;
   currency: string;
   document_date: string | null;
+  claim_day: string | null;
+  nature: string | null;
+  claim_status: ClaimStatus;
+  claimed_at: string | null;
   invoice_number: string | null;
   vendor_name: string | null;
   description: string | null;
@@ -42,7 +50,12 @@ export type EntryFilters = {
   companyId?: number;
   dateFrom?: string;
   dateTo?: string;
+  claimDayFrom?: string;
+  claimDayTo?: string;
   amountMin?: number;
   amountMax?: number;
   q?: string;
+  claimStatus?: ClaimStatus;
+  match?: MatchMode;
+  searchAmount?: number;
 };

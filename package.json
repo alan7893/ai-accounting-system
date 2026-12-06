@@ -7,10 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --import tsx --test src/lib/*.test.ts",
     "test:smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
+    "exifr": "^7.1.3",
     "next": "16.5.0",
     "openai": "^7.71.0",
     "react": "19.3.1",
