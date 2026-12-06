@@ -6,8 +6,9 @@ import { parseIsoDate, resolveClaimDay } from "@/lib/claim-day";
 import { createEntry, getCompany, listEntries, listNatures } from "@/lib/db";
 import { acceptSubmittedNature } from "@/lib/nature";
 import { readClaimDayFromImage } from "@/lib/exif-date";
+import { resolvePayment } from "@/lib/payment";
 import { resolveUploadPath, saveUpload } from "@/lib/storage";
-import type { ClaimStatus, EntrySort, MatchMode, SortOrder } from "@/lib/types";
+import type { ClaimStatus, EntrySort, MatchMode, PaymentSource, SortOrder } from "@/lib/types";
 
 const entrySchema = z.object({
   company_id: z.coerce.number().int().positive(),
@@ -15,6 +16,8 @@ const entrySchema = z.object({
   currency: z.string().trim().min(1).default("HKD"),
   document_date: z.string().trim().optional().nullable(),
   nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
+  payment_source: z.string().trim().optional().nullable(),
+  counter_account_code: z.string().trim().max(32).optional().nullable(),
   reimbursement_date: z.string().trim().optional().nullable(),
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
@@ -75,6 +78,15 @@ export async function GET(request: Request) {
     order = orderParam;
   }
 
+  let paymentSource: PaymentSource | undefined;
+  const paymentParam = url.searchParams.get("paymentSource");
+  if (paymentParam) {
+    if (paymentParam !== "bank" && paymentParam !== "director") {
+      return jsonError("支付方式無效。");
+    }
+    paymentSource = paymentParam;
+  }
+
   let searchAmount: number | undefined;
   if (url.searchParams.has("searchAmount")) {
     const amount = Number(url.searchParams.get("searchAmount"));
@@ -96,6 +108,7 @@ export async function GET(request: Request) {
     searchAmount,
     sort,
     order,
+    paymentSource,
   });
 
   return NextResponse.json({ entries });
@@ -119,6 +132,8 @@ export async function POST(request: Request) {
     currency: form.get("currency") || "HKD",
     document_date: form.get("document_date"),
     nature: form.get("nature"),
+    payment_source: form.get("payment_source"),
+    counter_account_code: form.get("counter_account_code"),
     reimbursement_date: form.get("reimbursement_date"),
     invoice_number: form.get("invoice_number"),
     vendor_name: form.get("vendor_name"),
@@ -138,9 +153,14 @@ export async function POST(request: Request) {
   if (!manualClaimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
   const nature = acceptSubmittedNature({
     submitted: parsed.data.nature,
-    allowed: listNatures().map((item) => item.label),
+    allowed: listNatures(),
   });
   if (!nature.ok) return jsonError(nature.error);
+  const payment = resolvePayment({
+    source: parsed.data.payment_source,
+    code: parsed.data.counter_account_code,
+  });
+  if (!payment.ok) return jsonError(payment.error);
 
   if (!getCompany(parsed.data.company_id)) {
     return jsonError("找不到所選公司。", 404);
@@ -199,6 +219,8 @@ export async function POST(request: Request) {
     document_date: documentDate.value,
     reimbursement_date: reimbursementDate.value,
     nature: nature.nature,
+    payment_source: payment.payment_source,
+    counter_account_code: payment.counter_account_code,
     claim_day: claimDay,
     file_path: fileMeta?.relativePath ?? null,
     file_name: fileMeta?.fileName ?? null,

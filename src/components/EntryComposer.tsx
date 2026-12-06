@@ -3,14 +3,17 @@
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { NatureSelect } from "@/components/NatureSelect";
-import { natureMismatchMessage } from "@/lib/nature";
+import { PaymentFields } from "@/components/PaymentFields";
+import { natureMismatchMessage, type NatureChoice } from "@/lib/nature";
+import { counterAccountsFor, type PaymentSource } from "@/lib/payment";
 import type { Company } from "@/lib/types";
 
 type Props = {
   companies: Company[];
-  natures: string[];
+  natures: Array<string | NatureChoice>;
   extractionAvailable: boolean;
   extractionReason?: string;
+  initialPaymentSource?: PaymentSource;
 };
 
 type StoredFile = {
@@ -26,6 +29,7 @@ export function EntryComposer({
   natures,
   extractionAvailable,
   extractionReason,
+  initialPaymentSource = "bank",
 }: Props) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -46,6 +50,10 @@ export function EntryComposer({
   const [claimDaySource, setClaimDaySource] = useState<ClaimDaySource>("empty");
   const [claimDayHint, setClaimDayHint] = useState<string | null>(null);
   const [nature, setNature] = useState("");
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>(initialPaymentSource);
+  const [counterCode, setCounterCode] = useState(
+    counterAccountsFor(initialPaymentSource)[0].code,
+  );
   const [reimbursementDate, setReimbursementDate] = useState("");
   const [natureWarning, setNatureWarning] = useState<string | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
@@ -212,6 +220,8 @@ export function EntryComposer({
       form.append("claim_day", claimDay);
       form.append("claim_day_cleared", claimDaySource === "user" && !claimDay ? "1" : "0");
       form.append("nature", nature);
+      form.append("payment_source", paymentSource);
+      form.append("counter_account_code", counterCode);
       form.append("reimbursement_date", reimbursementDate);
       form.append("invoice_number", invoiceNumber);
       form.append("vendor_name", vendorName);
@@ -231,7 +241,7 @@ export function EntryComposer({
         setError(data.error || "儲存失敗。");
         return;
       }
-      router.push("/");
+      router.push(paymentSource === "director" ? "/?source=director" : "/");
       router.refresh();
     } catch {
       setError("無法連線到伺服器。");
@@ -250,6 +260,13 @@ export function EntryComposer({
 
   return (
     <form onSubmit={onSave} style={{ display: "grid", gap: "1.1rem" }}>
+      <PaymentFields
+        source={paymentSource}
+        code={counterCode}
+        idPrefix="new-entry"
+        onSourceChange={setPaymentSource}
+        onCodeChange={setCounterCode}
+      />
       {natures.length === 0 ? (
         <div className="banner warn">尚未設定性質。可先到「設定」新增，或暫時留空。</div>
       ) : null}

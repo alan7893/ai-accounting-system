@@ -31,6 +31,44 @@ test("an empty nature list tells the model not to choose a nature", () => {
   assert.match(prompt, /null/);
 });
 
+test("the extract prompt includes account codes and still forbids inventing a nature", () => {
+  const prompt = buildExtractionPrompt({
+    companies,
+    natures: [
+      { account_code: "6000-0011", label: "Transportation" },
+      { account_code: "6000-0002", label: "Entertainment" },
+    ],
+    fileName: "receipt.jpg",
+  });
+
+  assert.match(prompt, /6000-0011 Transportation/);
+  assert.match(prompt, /6000-0002 Entertainment/);
+  assert.match(prompt, /不可自創/);
+  assert.doesNotMatch(prompt, /6000-0019/);
+  assert.doesNotMatch(prompt, /GCCDA/);
+});
+
+test("mapping keeps a listed account code and drops an unlisted one", () => {
+  const listed = [{ account_code: "6000-0011", label: "Transportation" }];
+  const matched = mapExtractionPayload(
+    { nature: "6000-0011", nature_suggestion: "車費" },
+    companies,
+    listed,
+  );
+  assert.equal(matched.nature, "Transportation");
+  assert.equal(matched.nature_suggestion, null);
+  assert.equal(matched.nature_mismatch, false);
+
+  const invented = mapExtractionPayload(
+    { nature: "6000-0019 GCCDA C/A", nature_suggestion: "GCCDA C/A" },
+    companies,
+    listed,
+  );
+  assert.equal(invented.nature, null);
+  assert.equal(invented.nature_mismatch, true);
+  assert.equal(invented.nature_suggestion, "GCCDA C/A");
+});
+
 test("mapping keeps a listed nature and drops an invented one", () => {
   const matched = mapExtractionPayload(
     {

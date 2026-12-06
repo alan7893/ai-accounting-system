@@ -4,6 +4,7 @@ import { jsonError, requireApiAuth } from "@/lib/api";
 import { createNature, listNatures } from "@/lib/db";
 
 const natureSchema = z.object({
+  account_code: z.string().trim().min(1, "請輸入科目編號。").max(32, "科目編號不可超過 32 字。"),
   label: z.string().trim().min(1, "請輸入性質。").max(100, "性質不可超過 100 字。"),
 });
 
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");
   }
 
-  const result = createNature(parsed.data.label);
+  const result = createNature(parsed.data);
   if (!result.ok) return jsonError(result.reason);
   return NextResponse.json({ nature: result.nature }, { status: 201 });
 }

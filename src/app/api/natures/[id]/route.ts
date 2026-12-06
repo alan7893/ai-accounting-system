@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
-import { deleteNature, renameNature } from "@/lib/db";
+import { deleteNature, updateNature } from "@/lib/db";
 
 const natureSchema = z.object({
+  account_code: z.string().trim().min(1, "請輸入科目編號。").max(32, "科目編號不可超過 32 字。"),
   label: z.string().trim().min(1, "請輸入性質。").max(100, "性質不可超過 100 字。"),
 });
 
@@ -27,7 +28,7 @@ export async function PUT(request: Request, { params }: Params) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");
   }
 
-  const result = renameNature(id, parsed.data.label);
+  const result = updateNature(id, parsed.data);
   if (!result.ok) return jsonError(result.reason, result.reason === "找不到此性質。" ? 404 : 400);
   return NextResponse.json({ nature: result.nature });
 }

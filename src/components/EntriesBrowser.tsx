@@ -3,13 +3,17 @@
 import Link from "next/link";
 import { FormEvent, useMemo, useState } from "react";
 import { NatureSelect } from "@/components/NatureSelect";
+import { PaymentFields, PaymentSourceTabs } from "@/components/PaymentFields";
+import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
+import { PAYMENT_SOURCE_LABELS, type PaymentSource } from "@/lib/payment";
 import { statusFromReimbursementDate } from "@/lib/reimbursement";
 import type { Company, Entry, MatchMode } from "@/lib/types";
 
 type Props = {
   companies: Company[];
   initialEntries: Entry[];
-  natures: string[];
+  natures: NatureChoice[];
+  initialPaymentSource?: PaymentSource;
 };
 
 type Draft = {
@@ -19,6 +23,8 @@ type Draft = {
   document_date: string;
   claim_day: string;
   nature: string;
+  payment_source: PaymentSource;
+  counter_account_code: string;
   reimbursement_date: string;
   invoice_number: string;
   vendor_name: string;
@@ -45,6 +51,12 @@ function claimLabel(entry: Entry) {
   return statusFromReimbursementDate(entry.reimbursement_date) === "claimed" ? "已報銷" : "未報銷";
 }
 
+function natureLabel(value: string | null, natures: NatureChoice[]) {
+  if (!value) return "—";
+  const match = natures.find((nature) => natureKey(nature.label) === natureKey(value));
+  return match ? formatNature(match) : value;
+}
+
 function draftFromEntry(entry: Entry): Draft {
   return {
     company_id: String(entry.company_id),
@@ -53,6 +65,8 @@ function draftFromEntry(entry: Entry): Draft {
     document_date: entry.document_date || "",
     claim_day: entry.claim_day || "",
     nature: entry.nature || "",
+    payment_source: entry.payment_source === "director" ? "director" : "bank",
+    counter_account_code: entry.counter_account_code,
     reimbursement_date: entry.reimbursement_date || "",
     invoice_number: entry.invoice_number || "",
     vendor_name: entry.vendor_name || "",
@@ -60,7 +74,12 @@ function draftFromEntry(entry: Entry): Draft {
   };
 }
 
-export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
+export function EntriesBrowser({
+  companies,
+  initialEntries,
+  natures,
+  initialPaymentSource = "bank",
+}: Props) {
   const [companyId, setCompanyId] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -72,6 +91,7 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
   const [searchAmount, setSearchAmount] = useState("");
   const [claimStatus, setClaimStatus] = useState("");
   const [sort, setSort] = useState("");
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>(initialPaymentSource);
   const [match, setMatch] = useState<MatchMode>("filter");
   const [entries, setEntries] = useState(initialEntries);
   const [loading, setLoading] = useState(false);
@@ -80,15 +100,20 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
+  const visibleEntries = useMemo(
+    () => entries.filter((entry) => entry.payment_source === paymentSource),
+    [entries, paymentSource],
+  );
   const total = useMemo(
-    () => entries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0),
-    [entries],
+    () => visibleEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0),
+    [visibleEntries],
   );
 
-  async function applyFilters(overrides?: { sort?: string }) {
+  async function applyFilters(overrides?: { sort?: string; paymentSource?: PaymentSource }) {
     setLoading(true);
     setError(null);
     const sortValue = overrides?.sort ?? sort;
+    const source = overrides?.paymentSource ?? paymentSource;
     try {
       const params = new URLSearchParams();
       params.set("match", match);
@@ -107,6 +132,7 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
         params.set("sort", "reimbursement_date");
         params.set("order", direction === "asc" ? "asc" : "desc");
       }
+      params.set("paymentSource", source);
       const res = await fetch(`/api/entries?${params.toString()}`);
       const data = (await res.json()) as { entries?: Entry[]; error?: string };
       if (!res.ok) {
@@ -183,6 +209,8 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
           document_date: draft.document_date,
           claim_day: draft.claim_day,
           nature: draft.nature,
+          payment_source: draft.payment_source,
+          counter_account_code: draft.counter_account_code,
           reimbursement_date: draft.reimbursement_date,
           invoice_number: draft.invoice_number,
           vendor_name: draft.vendor_name,
@@ -211,13 +239,27 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
           <div>
             <h1 className="page-title">單據列表</h1>
             <p className="page-lead">
-              發票日期是單據上的日期。報銷日是拍照當天。報銷日期是你提交或完成報銷的日子：填了就是已報銷，留空就是未報銷。
+              分頁就是支付方式。發票日期是單據上的日期。報銷日是拍照當天。報銷日期填了就是已報銷，留空就是未報銷。
             </p>
           </div>
-          <Link className="btn btn-primary" href="/entries/new">
+          <Link
+            className="btn btn-primary"
+            href={paymentSource === "director" ? "/entries/new?source=director" : "/entries/new"}
+          >
             新增單據
           </Link>
         </div>
+
+        <PaymentSourceTabs
+          value={paymentSource}
+          onChange={(next) => {
+            setPaymentSource(next);
+            void applyFilters({ paymentSource: next });
+          }}
+        />
+        <p className="field-note" style={{ marginTop: "0.7rem" }}>
+          銀行支付預設入 2000-0001 BOC Bank Account。董事墊支預設入 3000-0001 Director C/A。
+        </p>
 
         <div className="mode-switch" role="group" aria-label="搜尋方式">
           {(
@@ -404,21 +446,21 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
 
       <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
         <div className="page-head" style={{ marginBottom: "0.8rem" }}>
-          <strong>共 {entries.length} 筆</strong>
+          <strong>共 {visibleEntries.length} 筆</strong>
           <span style={{ color: "var(--muted)" }}>
             目前列表金額合計（未換匯）：{total.toLocaleString("zh-HK", { minimumFractionDigits: 2 })}
           </span>
         </div>
 
-        {entries.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <div className="banner">
-            {initialEntries.length === 0
+            {initialEntries.length === 0 && entries.length === 0
               ? "尚無單據。可先建立公司，再新增並上傳收據。"
-              : "沒有符合的單據。可放寬篩選，或改用完全相符／相近。"}
+              : "此支付方式沒有符合的單據。可改另一個分頁，或放寬篩選。"}
           </div>
         ) : (
           <div className="entry-list">
-            {entries.map((entry) => {
+            {visibleEntries.map((entry) => {
               const editing = editingId === entry.id && draft;
               const status = statusFromReimbursementDate(entry.reimbursement_date);
               return (
@@ -460,8 +502,18 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
                       <dd>{formatAmount(entry.amount, entry.currency)}</dd>
                     </div>
                     <div>
+                      <dt>支付</dt>
+                      <dd>{PAYMENT_SOURCE_LABELS[entry.payment_source]}</dd>
+                    </div>
+                    <div>
+                      <dt>支付帳戶</dt>
+                      <dd>
+                        {entry.counter_account_code} {entry.counter_account_name}
+                      </dd>
+                    </div>
+                    <div>
                       <dt>性質</dt>
-                      <dd>{entry.nature || "—"}</dd>
+                      <dd>{natureLabel(entry.nature, natures)}</dd>
                     </div>
                     <div>
                       <dt>商戶</dt>
@@ -564,6 +616,23 @@ export function EntriesBrowser({ companies, initialEntries, natures }: Props) {
                             type="date"
                             value={draft.claim_day}
                             onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
+                          />
+                        </div>
+                        <div className="field" style={{ gridColumn: "1 / -1" }}>
+                          <PaymentFields
+                            source={draft.payment_source}
+                            code={draft.counter_account_code}
+                            idPrefix={`edit-${entry.id}`}
+                            onSourceChange={(source) =>
+                              setDraft((current) =>
+                                current ? { ...current, payment_source: source } : current,
+                              )
+                            }
+                            onCodeChange={(code) =>
+                              setDraft((current) =>
+                                current ? { ...current, counter_account_code: code } : current,
+                              )
+                            }
                           />
                         </div>
                         <div className="field">

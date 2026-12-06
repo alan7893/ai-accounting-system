@@ -4,9 +4,15 @@ import { getExtractionStatus } from "@/lib/extract";
 
 export const dynamic = "force-dynamic";
 
-export default function NewEntryPage() {
+export default async function NewEntryPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ source?: string | string[] }>;
+}) {
+  const params = await searchParams;
+  const requested = Array.isArray(params.source) ? params.source[0] : params.source;
   const companies = listCompanies();
-  const natures = listNatures().map((nature) => nature.label);
+  const natures = listNatures();
   const extraction = getExtractionStatus();
 
   return (
@@ -22,13 +28,14 @@ export default function NewEntryPage() {
           新增單據
         </h1>
         <p style={{ margin: "0 0 1.1rem", color: "var(--muted)" }}>
-          發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。報銷日期是你提交或完成報銷的日子，留空代表未報銷。性質只可從設定的清單選擇。
+          先選支付方式：銀行支付或董事墊支。發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。報銷日期留空代表未報銷。性質只可從設定的清單選擇。
         </p>
         <EntryComposer
           companies={companies}
           natures={natures}
           extractionAvailable={extraction.available}
           extractionReason={extraction.reason}
+          initialPaymentSource={requested === "director" ? "director" : "bank"}
         />
       </section>
     </main>
