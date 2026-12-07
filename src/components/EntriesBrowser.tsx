@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { EntryCharts } from "@/components/EntryCharts";
+import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
 import { PaymentFields, PaymentSourceTabs } from "@/components/PaymentFields";
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
@@ -15,6 +16,7 @@ type Props = {
   initialEntries: Entry[];
   natures: NatureChoice[];
   initialPaymentSource?: PaymentSource;
+  initialCompanyId?: string;
 };
 
 type Draft = {
@@ -34,12 +36,20 @@ type Draft = {
 
 const MODE_HINT: Record<MatchMode, string> = {
   filter:
-    "一般篩選：公司、發票日期、報銷日、金額範圍、報銷狀態與關鍵字可一併使用。關鍵字比對商戶、發票號碼、說明、公司名稱或性質（包含即可）。",
+    "一般篩選：發票日期、報銷日、金額範圍、報銷狀態與關鍵字可一併使用。公司用上方分頁選擇，會跟這些條件一起生效。關鍵字比對商戶、發票號碼、說明、公司名稱或性質（包含即可）。",
   exact:
-    "完全相符：字句須與公司名稱、性質、商戶、發票號碼或說明完全相同（忽略英文大小寫）；金額須與輸入金額完全相同。上方的公司、日期與金額範圍仍然生效。",
+    "完全相符：字句須與公司名稱、性質、商戶、發票號碼或說明完全相同（忽略英文大小寫）；金額須與輸入金額完全相同。上方的公司分頁、日期與金額範圍仍然生效。",
   similar:
-    "相近：公司名稱或性質相近即可。若填搜尋金額，單據金額須在 ±10% 以內，而且最少容許相差 $1。其他篩選仍然生效。",
+    "相近：公司名稱或性質相近即可。若填搜尋金額，單據金額須在 ±10% 以內，而且最少容許相差 $1。公司分頁與其他篩選仍然生效。",
 };
+
+function newEntryHref(paymentSource: PaymentSource, companyId: string) {
+  const params = new URLSearchParams();
+  if (paymentSource === "director") params.set("source", "director");
+  if (companyId) params.set("companyId", companyId);
+  const query = params.toString();
+  return query ? `/entries/new?${query}` : "/entries/new";
+}
 
 function formatAmount(amount: number, currency: string) {
   return `${currency} ${amount.toLocaleString("zh-HK", {
@@ -76,8 +86,9 @@ export function EntriesBrowser({
   initialEntries,
   natures,
   initialPaymentSource = "bank",
+  initialCompanyId = "",
 }: Props) {
-  const [companyId, setCompanyId] = useState("");
+  const [companyId, setCompanyId] = useState(initialCompanyId);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [claimDayFrom, setClaimDayFrom] = useState("");
@@ -96,11 +107,17 @@ export function EntriesBrowser({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [preview, setPreview] = useState<Entry | null>(null);
   const editFormRef = useRef<HTMLFormElement>(null);
 
   const visibleEntries = useMemo(
-    () => entries.filter((entry) => entry.payment_source === paymentSource),
-    [entries, paymentSource],
+    () =>
+      entries.filter((entry) => {
+        if (entry.payment_source !== paymentSource) return false;
+        if (companyId && String(entry.company_id) !== companyId) return false;
+        return true;
+      }),
+    [entries, paymentSource, companyId],
   );
   const total = useMemo(
     () => visibleEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0),
@@ -120,7 +137,6 @@ export function EntriesBrowser({
     try {
       const params = new URLSearchParams();
       params.set("match", match);
-      if (companyId) params.set("companyId", companyId);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
       if (claimDayFrom) params.set("claimDayFrom", claimDayFrom);
@@ -237,18 +253,39 @@ export function EntriesBrowser({
 
   return (
     <div style={{ display: "grid", gap: "1.1rem" }}>
-      <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
+      <section className="panel ledger-panel rise">
+        <div className="company-tabs" role="tablist" aria-label="公司">
+          <button
+            type="button"
+            role="tab"
+            className="company-tab"
+            aria-selected={companyId === ""}
+            onClick={() => setCompanyId("")}
+          >
+            全部
+          </button>
+          {companies.map((company) => (
+            <button
+              key={company.id}
+              type="button"
+              role="tab"
+              className="company-tab"
+              title={company.name}
+              aria-selected={companyId === String(company.id)}
+              onClick={() => setCompanyId(String(company.id))}
+            >
+              {company.name}
+            </button>
+          ))}
+        </div>
         <div className="page-head">
           <div>
             <h1 className="page-title">單據列表</h1>
             <p className="page-lead">
-              分頁就是支付方式。發票日期是單據上的日期。報銷日是拍照當天。已報銷日期填了就是已報銷，留空就是未報銷。這三個日子各不相同。
+              上方是公司資料夾。支付分頁仍然分開銀行支付和董事墊支。發票日期是單據上的日期。報銷日是拍照當天。已報銷日期填了就是已報銷，留空就是未報銷。
             </p>
           </div>
-          <Link
-            className="btn btn-primary"
-            href={paymentSource === "director" ? "/entries/new?source=director" : "/entries/new"}
-          >
+          <Link className="btn btn-primary" href={newEntryHref(paymentSource, companyId)}>
             新增單據
           </Link>
         </div>
@@ -288,21 +325,6 @@ export function EntriesBrowser({
         </p>
 
         <div className="form-grid" style={{ marginTop: "0.9rem" }}>
-          <div className="field">
-            <label htmlFor="filter-company">公司</label>
-            <select
-              id="filter-company"
-              value={companyId}
-              onChange={(e) => setCompanyId(e.target.value)}
-            >
-              <option value="">全部</option>
-              {companies.map((company) => (
-                <option key={company.id} value={company.id}>
-                  {company.name}
-                </option>
-              ))}
-            </select>
-          </div>
           <div className="field">
             <label htmlFor="filter-claim">報銷狀態</label>
             <select
@@ -459,7 +481,9 @@ export function EntriesBrowser({
           <div className="banner">
             {initialEntries.length === 0 && entries.length === 0
               ? "尚無單據。可先建立公司，再新增並上傳收據。"
-              : "此支付方式沒有符合的單據。可改另一個分頁，或放寬篩選。"}
+              : companyId
+                ? "此公司在這個支付方式下沒有符合的單據。可改公司分頁、支付分頁，或放寬篩選。"
+                : "此支付方式沒有符合的單據。可改另一個分頁，或放寬篩選。"}
           </div>
         ) : (
           <div className="sheet-block">
@@ -503,13 +527,13 @@ export function EntriesBrowser({
                         <td>{entry.company_name || "—"}</td>
                         <td>
                           {entry.file_path ? (
-                            <a
-                              href={`/api/files/${encodeURIComponent(entry.file_path)}`}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              className="file-link"
+                              onClick={() => setPreview(entry)}
                             >
                               {entry.file_name || "查看"}
-                            </a>
+                            </button>
                           ) : (
                             "—"
                           )}
@@ -693,6 +717,14 @@ export function EntriesBrowser({
           </div>
         )}
       </section>
+      {preview?.file_path ? (
+        <FilePreview
+          filePath={preview.file_path}
+          fileName={preview.file_name || preview.file_path}
+          mimeType={preview.mime_type}
+          onClose={() => setPreview(null)}
+        />
+      ) : null}
     </div>
   );
 }

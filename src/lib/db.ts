@@ -1,3 +1,4 @@
+import path from "node:path";
 import Database from "better-sqlite3";
 import { formatHongKongTimestamp } from "@/lib/claim-day";
 import { nextClaimedAt } from "@/lib/claim";
@@ -7,6 +8,7 @@ import { ensureDataDirs, getDbPath } from "@/lib/paths";
 import { resolvePayment } from "@/lib/payment";
 import { hongKongDateFromTimestamp, statusFromReimbursementDate } from "@/lib/reimbursement";
 import { matchesTextAndAmount } from "@/lib/search";
+import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
 import type { Company, Entry, EntryFilters, Nature, PaymentSource } from "@/lib/types";
 
 let dbInstance: Database.Database | null = null;
@@ -101,6 +103,7 @@ function migrate(db: Database.Database): void {
   `);
   seedExpenseNatures(db);
   backfillReimbursementDates(db);
+  renameStoredAttachments(db);
 }
 
 function seedExpenseNatures(db: Database.Database): void {
@@ -440,7 +443,9 @@ export function createEntry(input: {
       mime_type: emptyToNull(input.mime_type),
       extraction_status: input.extraction_status || "manual",
     });
-  return getEntry(Number(result.lastInsertRowid))!;
+  const createdId = Number(result.lastInsertRowid);
+  applyAttachmentRename(getDb(), createdId);
+  return getEntry(createdId)!;
 }
 
 export function updateEntry(
@@ -505,6 +510,7 @@ export function updateEntry(
       vendor_name: nextText(input.vendor_name, existing.vendor_name),
       description: nextText(input.description, existing.description),
     });
+  applyAttachmentRename(getDb(), id);
   return getEntry(id);
 }
 
@@ -734,6 +740,85 @@ function cleanNatureLabel(label: string): { ok: true; label: string } | { ok: fa
   if (!trimmed) return { ok: false, reason: "請輸入性質。" };
   if ([...trimmed].length > 100) return { ok: false, reason: "性質不可超過 100 字。" };
   return { ok: true, label: trimmed };
+}
+
+function renameStoredAttachments(db: Database.Database): void {
+  const rows = db
+    .prepare(
+      `SELECT id FROM entries
+       WHERE file_path IS NOT NULL AND trim(file_path) != ''
+       ORDER BY id`,
+    )
+    .all() as { id: number }[];
+  for (const row of rows) {
+    try {
+      applyAttachmentRename(db, row.id);
+    } catch {
+      // Keep the original path when a rename cannot be completed safely.
+    }
+  }
+}
+
+function applyAttachmentRename(db: Database.Database, id: number): void {
+  const row = db
+    .prepare(
+      `SELECT id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type
+       FROM entries WHERE id = ?`,
+    )
+    .get(id) as
+    | {
+        id: number;
+        invoice_number: string | null;
+        document_date: string | null;
+        vendor_name: string | null;
+        file_path: string | null;
+        file_name: string | null;
+        mime_type: string | null;
+      }
+    | undefined;
+  if (!row?.file_path) return;
+
+  const reserved = db
+    .prepare(
+      `SELECT file_path FROM entries
+       WHERE id != ? AND file_path IS NOT NULL AND trim(file_path) != ''`,
+    )
+    .all(id) as { file_path: string }[];
+  const staged = stageAttachmentRename({
+    entryId: row.id,
+    invoiceNumber: row.invoice_number,
+    documentDate: row.document_date,
+    vendorName: row.vendor_name,
+    filePath: row.file_path,
+    fileName: row.file_name,
+    mimeType: row.mime_type,
+    reserved: reserved.map((item) => path.basename(item.file_path)),
+  });
+  if (!staged) return;
+  if (staged.filePath === row.file_path && staged.fileName === row.file_name) return;
+
+  try {
+    db.prepare(
+      `UPDATE entries SET file_path = @file_path, file_name = @file_name WHERE id = @id`,
+    ).run({
+      id: row.id,
+      file_path: staged.filePath,
+      file_name: staged.fileName,
+    });
+  } catch (error) {
+    rollbackStagedAttachment(staged);
+    throw error;
+  }
+
+  if (!staged.copied || staged.previousPath === staged.filePath) return;
+  try {
+    const still = db
+      .prepare(`SELECT 1 AS ok FROM entries WHERE file_path = ? LIMIT 1`)
+      .get(staged.previousPath) as { ok: number } | undefined;
+    if (!still) deleteUpload(staged.previousPath);
+  } catch {
+    // The entry already points at the new file. An old copy can stay behind.
+  }
 }
 
 function nextText(value: string | null | undefined, existing: string | null): string | null {
