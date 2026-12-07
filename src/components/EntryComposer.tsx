@@ -104,7 +104,7 @@ export function EntryComposer({
       if (data.claim_day) {
         setClaimDay(data.claim_day);
         rememberClaimDaySource("exif");
-        setClaimDayHint("已從相片 EXIF 讀取報銷日（香港時間）。可修改。這不是發票上的日期，也不是報銷日期。");
+        setClaimDayHint("已從相片 EXIF 讀取報銷日（香港時間）。可修改。這不是發票上的日期，也不是已報銷日期。");
         return;
       }
       if (claimDaySourceRef.current !== "user") {
@@ -424,12 +424,12 @@ export function EntryComposer({
             }}
           />
           <p className="field-note">
-            相片拍攝當日（香港時間）。沒有 EXIF 就自己填。不會用檔案儲存時間，也不是報銷日期。
+            相片拍攝當日（香港時間）。沒有 EXIF 就自己填。不會用檔案儲存時間，也不是已報銷日期。
           </p>
           {claimDayHint ? <p className="field-note">{claimDayHint}</p> : null}
         </div>
         <div className="field">
-          <label htmlFor="reimbursement-date">報銷日期</label>
+          <label htmlFor="reimbursement-date">已報銷日期</label>
           <input
             id="reimbursement-date"
             type="date"

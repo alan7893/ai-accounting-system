@@ -28,7 +28,7 @@ export default async function NewEntryPage({
           新增單據
         </h1>
         <p style={{ margin: "0 0 1.1rem", color: "var(--muted)" }}>
-          先選支付方式：銀行支付或董事墊支。發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。報銷日期留空代表未報銷。性質只可從設定的清單選擇。
+          先選支付方式：銀行支付或董事墊支。發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。已報銷日期留空代表未報銷。性質只可從設定的清單選擇。
         </p>
         <EntryComposer
           companies={companies}

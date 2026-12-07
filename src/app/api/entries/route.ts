@@ -148,7 +148,7 @@ export async function POST(request: Request) {
   const documentDate = parseIsoDate(parsed.data.document_date ?? "");
   if (!documentDate.ok) return jsonError("發票日期須為 YYYY-MM-DD。");
   const reimbursementDate = parseIsoDate(parsed.data.reimbursement_date ?? "");
-  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
+  if (!reimbursementDate.ok) return jsonError("已報銷日期須為 YYYY-MM-DD。");
   const manualClaimDay = parseIsoDate(String(form.get("claim_day") ?? ""));
   if (!manualClaimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
   const nature = acceptSubmittedNature({
