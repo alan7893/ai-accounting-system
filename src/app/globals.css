@@ -276,6 +276,43 @@ table.data th {
   color: var(--brand-deep);
 }
 
+.pay-block {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.pay-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.pay-tabs .btn {
+  width: 100%;
+  padding-inline: 0.45rem;
+}
+
+.pay-tabs .btn[aria-selected="true"] {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #f7fffb;
+}
+
+.nature-fields {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.nature-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.nature-actions .btn {
+  width: 100%;
+}
+
 .entry-list {
   display: grid;
   gap: 0.85rem;
@@ -360,28 +397,9 @@ table.data th {
   padding-top: 0.2rem;
 }
 
-.nature-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-}
-
-.nature-row .btn {
-  width: 100%;
-}
-
 @media (min-width: 720px) {
-  .nature-row {
-    flex-direction: row;
-    align-items: end;
-  }
-
-  .nature-row .field {
-    flex: 1;
-  }
-
-  .nature-row .btn {
-    width: auto;
+  .nature-fields {
+    grid-template-columns: minmax(8.5rem, 11rem) minmax(0, 1fr);
   }
 }
 

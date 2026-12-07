@@ -4,6 +4,7 @@ import { jsonError, requireApiAuth } from "@/lib/api";
 import { parseIsoDate } from "@/lib/claim-day";
 import { deleteEntry, getCompany, getEntry, listNatures, setReimbursementDate, updateEntry } from "@/lib/db";
 import { acceptSubmittedNature } from "@/lib/nature";
+import { resolvePayment } from "@/lib/payment";
 import { deleteUpload } from "@/lib/storage";
 
 const entrySchema = z.object({
@@ -13,6 +14,8 @@ const entrySchema = z.object({
   document_date: z.string().trim().optional().nullable(),
   claim_day: z.string().trim().optional().nullable(),
   nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
+  payment_source: z.string().trim().optional().nullable(),
+  counter_account_code: z.string().trim().max(32).optional().nullable(),
   reimbursement_date: z.string().trim().optional().nullable(),
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
@@ -64,11 +67,22 @@ export async function PUT(request: Request, { params }: Params) {
     return jsonError("找不到所選公司。", 404);
   }
 
+  const payment = resolvePayment({
+    source: parsed.data.payment_source ?? existing.payment_source,
+    code:
+      parsed.data.counter_account_code === undefined
+        ? parsed.data.payment_source && parsed.data.payment_source !== existing.payment_source
+          ? null
+          : existing.counter_account_code
+        : parsed.data.counter_account_code,
+  });
+  if (!payment.ok) return jsonError(payment.error);
+
   let nature = parsed.data.nature;
   if (nature !== undefined) {
     const decision = acceptSubmittedNature({
       submitted: nature,
-      allowed: listNatures().map((item) => item.label),
+      allowed: listNatures(),
       existing: existing.nature,
     });
     if (!decision.ok) return jsonError(decision.error);
@@ -81,6 +95,8 @@ export async function PUT(request: Request, { params }: Params) {
     claim_day: claimDay.value,
     reimbursement_date: reimbursementDate.value,
     nature,
+    payment_source: payment.payment_source,
+    counter_account_code: payment.counter_account_code,
   });
   if (!entry) return jsonError("找不到此記錄。", 404);
   return NextResponse.json({ entry });

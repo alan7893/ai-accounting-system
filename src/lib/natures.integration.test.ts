@@ -12,23 +12,25 @@ describe("nature list", { concurrency: 1 }, () => {
     process.env.DATA_DIR = dir;
     closeDb();
     try {
-      const first = createNature("  交通 ");
+      const first = createNature({ account_code: "9000-0001", label: "  交通 " });
       assert.equal(first.ok, true);
       if (!first.ok) return;
+      assert.equal(first.nature.account_code, "9000-0001");
       assert.equal(first.nature.label, "交通");
 
-      const second = createNature("餐飲");
+      const second = createNature({ account_code: "9000-0002", label: "餐飲" });
       assert.equal(second.ok, true);
 
-      const duplicate = createNature("交通");
+      const duplicate = createNature({ account_code: "9000-0003", label: "交通" });
       assert.equal(duplicate.ok, false);
-      const blank = createNature("   ");
+      const duplicateCode = createNature({ account_code: "9000-0001", label: "其他" });
+      assert.equal(duplicateCode.ok, false);
+      const blank = createNature({ account_code: "9000-0004", label: "   " });
       assert.equal(blank.ok, false);
 
-      assert.deepEqual(
-        listNatures().map((nature) => nature.label),
-        ["交通", "餐飲"],
-      );
+      assert.equal(listNatures().some((nature) => nature.label === "交通"), true);
+      assert.equal(listNatures().some((nature) => nature.label === "餐飲"), true);
+      assert.equal(listNatures().some((nature) => nature.account_code === "6000-0011"), true);
 
       const company = createCompany({ name: "性質公司" });
       const entry = createEntry({
@@ -53,10 +55,9 @@ describe("nature list", { concurrency: 1 }, () => {
 
       const removed = deleteNature(second.ok ? second.nature.id : -1);
       assert.equal(removed.ok, true);
-      assert.deepEqual(
-        listNatures().map((nature) => nature.label),
-        ["車費"],
-      );
+      assert.equal(listNatures().some((nature) => nature.label === "餐飲"), false);
+      assert.equal(listNatures().some((nature) => nature.label === "車費"), true);
+      assert.equal(listNatures().some((nature) => nature.account_code === "6000-0001"), true);
 
       const stray = createEntry({
         company_id: company.id,

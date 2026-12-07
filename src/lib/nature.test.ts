@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   acceptSubmittedNature,
+  formatNature,
   natureMismatchMessage,
   resolveExtractedNature,
 } from "./nature";
@@ -118,6 +119,78 @@ test("an empty extraction does not invent a mismatch warning", () => {
     }),
     { nature: null, suggestion: null, mismatch: false },
   );
+});
+
+const coded = [
+  { account_code: "6000-0011", label: "Transportation" },
+  { account_code: "6000-0002", label: "Entertainment" },
+];
+
+test("a nature is shown as account code plus name", () => {
+  assert.equal(
+    formatNature({ account_code: "6000-0011", label: "Transportation" }),
+    "6000-0011 Transportation",
+  );
+  assert.equal(formatNature({ account_code: null, label: "交通" }), "交通");
+});
+
+test("extraction assigns a listed nature from its name, code, or code plus name", () => {
+  assert.deepEqual(
+    resolveExtractedNature({
+      rawNature: "Transportation",
+      rawSuggestion: null,
+      allowed: coded,
+    }),
+    { nature: "Transportation", suggestion: null, mismatch: false },
+  );
+  assert.deepEqual(
+    resolveExtractedNature({
+      rawNature: "6000-0011 Transportation",
+      rawSuggestion: "的士",
+      allowed: coded,
+    }),
+    { nature: "Transportation", suggestion: null, mismatch: false },
+  );
+  assert.deepEqual(
+    resolveExtractedNature({
+      rawNature: "6000-0002",
+      rawSuggestion: "餐飲",
+      allowed: coded,
+    }),
+    { nature: "Entertainment", suggestion: null, mismatch: false },
+  );
+});
+
+test("extraction does not invent a nature from an account code that is not on the list", () => {
+  assert.deepEqual(
+    resolveExtractedNature({
+      rawNature: "6000-0019 GCCDA C/A",
+      rawSuggestion: "GCCDA",
+      allowed: coded,
+    }),
+    { nature: null, suggestion: "GCCDA", mismatch: true },
+  );
+  assert.deepEqual(
+    resolveExtractedNature({
+      rawNature: "6000-0099",
+      rawSuggestion: null,
+      allowed: coded,
+    }),
+    { nature: null, suggestion: "6000-0099", mismatch: true },
+  );
+});
+
+test("a submitted nature can be the code or the code plus name, and is stored as the list name", () => {
+  assert.deepEqual(
+    acceptSubmittedNature({ submitted: "6000-0011 Transportation", allowed: coded }),
+    { ok: true, nature: "Transportation" },
+  );
+  assert.deepEqual(acceptSubmittedNature({ submitted: "6000-0002", allowed: coded }), {
+    ok: true,
+    nature: "Entertainment",
+  });
+  const rejected = acceptSubmittedNature({ submitted: "6000-0019", allowed: coded });
+  assert.equal(rejected.ok, false);
 });
 
 test("the mismatch warning names the suggestion and says it was not saved", () => {

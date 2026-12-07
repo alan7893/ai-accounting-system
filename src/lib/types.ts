@@ -14,10 +14,13 @@ export type MatchMode = "filter" | "exact" | "similar";
 
 export type EntrySort = "document_date" | "reimbursement_date";
 
+export type PaymentSource = "bank" | "director";
+
 export type SortOrder = "asc" | "desc";
 
 export type Nature = {
   id: number;
+  account_code: string | null;
   label: string;
   created_at: string;
   updated_at: string;
@@ -32,6 +35,9 @@ export type Entry = {
   document_date: string | null;
   claim_day: string | null;
   nature: string | null;
+  payment_source: PaymentSource;
+  counter_account_code: string;
+  counter_account_name: string;
   reimbursement_date: string | null;
   claim_status: ClaimStatus;
   claimed_at: string | null;
@@ -75,4 +81,5 @@ export type EntryFilters = {
   searchAmount?: number;
   sort?: EntrySort;
   order?: SortOrder;
+  paymentSource?: PaymentSource;
 };

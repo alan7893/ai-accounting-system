@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import OpenAI from "openai";
 import { listCompanies, listNatures } from "@/lib/db";
-import { resolveExtractedNature } from "@/lib/nature";
+import { formatNature, resolveExtractedNature, type NatureChoice } from "@/lib/nature";
 import type { ExtractionResult } from "@/lib/types";
 
 type PromptCompany = {
@@ -49,7 +49,10 @@ export async function extractFromDocument(params: {
   }
 
   const companies = listCompanies();
-  const natures = listNatures().map((nature) => nature.label);
+  const natures = listNatures().map((nature) => ({
+    account_code: nature.account_code,
+    label: nature.label,
+  }));
   const buffer = fs.readFileSync(params.absolutePath);
   const base64 = buffer.toString("base64");
   const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
@@ -93,7 +96,7 @@ export async function extractFromDocument(params: {
 
 export function buildExtractionPrompt(input: {
   companies: PromptCompany[];
-  natures: string[];
+  natures: Array<string | NatureChoice>;
   fileName: string;
 }): string {
   const companyList = input.companies
@@ -103,7 +106,7 @@ export function buildExtractionPrompt(input: {
     )
     .join("\n");
   const natureList = input.natures.length
-    ? input.natures.map((label) => `- ${label}`).join("\n")
+    ? input.natures.map((nature) => `- ${promptNature(nature)}`).join("\n")
     : "(尚無性質。nature 必須為 null，不可自創名稱。)";
 
   return `你是香港私人帳簿助手。請從收據／發票影像擷取欄位，並以 JSON 回傳（不要 markdown）。
@@ -116,7 +119,7 @@ export function buildExtractionPrompt(input: {
 - invoice_number: 發票／收據號碼；無法判斷則 null
 - vendor_name: 供應商／商戶名稱；無法判斷則 null
 - description: 簡短說明（商品或服務摘要）；無法判斷則 null
-- nature: 性質。只能填「已知性質清單」中的完整名稱；沒有合理對應則 null。不可自創名稱，也不可改寫成清單以外的字。
+- nature: 性質。只能填「已知性質清單」中的「科目編號 名稱」、科目編號，或名稱；沒有合理對應則 null。不可自創名稱或科目編號，也不可改寫成清單以外的字。
 - nature_suggestion: 若 nature 為 null，填一個簡短繁體中文分類建議，供使用者考慮加入清單；否則 null。這只是建議，不是性質。
 - raw_summary: 一兩句繁體中文摘要
 
@@ -135,7 +138,7 @@ ${natureList}
 export function mapExtractionPayload(
   parsed: Record<string, unknown>,
   companies: Array<{ id: number }>,
-  natures: string[],
+  natures: Array<string | NatureChoice>,
 ): ExtractionResult {
   const matchedId = toNullableNumber(parsed.matched_company_id);
   const knownIds = new Set(companies.map((company) => company.id));
@@ -159,6 +162,11 @@ export function mapExtractionPayload(
     matched_company_id: matchedId !== null && knownIds.has(matchedId) ? matchedId : null,
     raw_summary: toNullableString(parsed.raw_summary),
   };
+}
+
+function promptNature(nature: string | NatureChoice): string {
+  if (typeof nature === "string") return nature;
+  return formatNature(nature);
 }
 
 function toNullableString(value: unknown): string | null {
