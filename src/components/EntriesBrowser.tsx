@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { EntryCharts } from "@/components/EntryCharts";
 import { NatureSelect } from "@/components/NatureSelect";
 import { PaymentFields, PaymentSourceTabs } from "@/components/PaymentFields";
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
@@ -45,10 +46,6 @@ function formatAmount(amount: number, currency: string) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
-}
-
-function claimLabel(entry: Entry) {
-  return statusFromReimbursementDate(entry.reimbursement_date) === "claimed" ? "已報銷" : "未報銷";
 }
 
 function natureLabel(value: string | null, natures: NatureChoice[]) {
@@ -99,6 +96,7 @@ export function EntriesBrowser({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const editFormRef = useRef<HTMLFormElement>(null);
 
   const visibleEntries = useMemo(
     () => entries.filter((entry) => entry.payment_source === paymentSource),
@@ -108,6 +106,11 @@ export function EntriesBrowser({
     () => visibleEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0),
     [visibleEntries],
   );
+  const editingEntry = visibleEntries.find((entry) => entry.id === editingId) ?? null;
+
+  useEffect(() => {
+    if (editingId !== null) editFormRef.current?.scrollIntoView({ block: "nearest" });
+  }, [editingId]);
 
   async function applyFilters(overrides?: { sort?: string; paymentSource?: PaymentSource }) {
     setLoading(true);
@@ -173,7 +176,7 @@ export function EntriesBrowser({
       });
       const data = (await res.json()) as { entry?: Entry; error?: string };
       if (!res.ok || !data.entry) {
-        setError(data.error || "未能更新報銷日期。");
+        setError(data.error || "未能更新已報銷日期。");
         return;
       }
       if (sort.startsWith("reimbursement_date:")) {
@@ -239,7 +242,7 @@ export function EntriesBrowser({
           <div>
             <h1 className="page-title">單據列表</h1>
             <p className="page-lead">
-              分頁就是支付方式。發票日期是單據上的日期。報銷日是拍照當天。報銷日期填了就是已報銷，留空就是未報銷。
+              分頁就是支付方式。發票日期是單據上的日期。報銷日是拍照當天。已報銷日期填了就是已報銷，留空就是未報銷。這三個日子各不相同。
             </p>
           </div>
           <Link
@@ -381,10 +384,10 @@ export function EntriesBrowser({
               }}
             >
               <option value="">發票日期（新到舊）</option>
-              <option value="reimbursement_date:desc">報銷日期（新到舊）</option>
-              <option value="reimbursement_date:asc">報銷日期（舊到新）</option>
+              <option value="reimbursement_date:desc">已報銷日期（新到舊）</option>
+              <option value="reimbursement_date:asc">已報銷日期（舊到新）</option>
             </select>
-            <p className="field-note">依報銷日期排序時，未填日期的單據排在最後。</p>
+            <p className="field-note">依已報銷日期排序時，未填日期的單據排在最後。</p>
           </div>
           <div className="field">
             <label htmlFor="q">{match === "filter" ? "關鍵字" : "字句"}</label>
@@ -459,237 +462,234 @@ export function EntriesBrowser({
               : "此支付方式沒有符合的單據。可改另一個分頁，或放寬篩選。"}
           </div>
         ) : (
-          <div className="entry-list">
-            {visibleEntries.map((entry) => {
-              const editing = editingId === entry.id && draft;
-              const status = statusFromReimbursementDate(entry.reimbursement_date);
-              return (
-                <article key={entry.id} className="entry-card">
-                  <header className="entry-card-head">
-                    <div>
-                      <strong>{entry.company_name}</strong>
-                      {entry.invoice_number ? (
-                        <div className="field-note">#{entry.invoice_number}</div>
-                      ) : null}
-                    </div>
-                    <span className={`claim-pill ${status}`}>{claimLabel(entry)}</span>
-                  </header>
-                  <dl className="entry-meta">
-                    <div>
-                      <dt>發票日期</dt>
-                      <dd>{entry.document_date || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>報銷日</dt>
-                      <dd>{entry.claim_day || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>
-                        <label htmlFor={`reimburse-${entry.id}`}>報銷日期</label>
-                      </dt>
-                      <dd>
-                        <input
-                          id={`reimburse-${entry.id}`}
-                          type="date"
-                          value={entry.reimbursement_date || ""}
-                          disabled={busyId === entry.id}
-                          onChange={(event) => onReimbursementDate(entry, event.target.value)}
-                        />
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>金額</dt>
-                      <dd>{formatAmount(entry.amount, entry.currency)}</dd>
-                    </div>
-                    <div>
-                      <dt>支付</dt>
-                      <dd>{PAYMENT_SOURCE_LABELS[entry.payment_source]}</dd>
-                    </div>
-                    <div>
-                      <dt>支付帳戶</dt>
-                      <dd>
-                        {entry.counter_account_code} {entry.counter_account_name}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>性質</dt>
-                      <dd>{natureLabel(entry.nature, natures)}</dd>
-                    </div>
-                    <div>
-                      <dt>商戶</dt>
-                      <dd>{entry.vendor_name || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>檔案</dt>
-                      <dd>
-                        {entry.file_path ? (
-                          <a
-                            href={`/api/files/${encodeURIComponent(entry.file_path)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {entry.file_name || "查看"}
-                          </a>
-                        ) : (
-                          "—"
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
-                  {entry.description ? <p className="field-note">{entry.description}</p> : null}
-                  <div className="entry-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        if (editingId === entry.id) {
-                          setEditingId(null);
-                          setDraft(null);
-                          return;
-                        }
-                        setEditingId(entry.id);
-                        setDraft(draftFromEntry(entry));
-                      }}
+          <div className="sheet-block">
+            <EntryCharts entries={visibleEntries} natures={natures} />
+            <p className="field-note sheet-scroll-hint">向左右滑動可看全部欄位。表頭會固定在表格上方。</p>
+            <div className="sheet-scroll" role="region" aria-label="單據表格" tabIndex={0}>
+              <table className="sheet">
+                <thead>
+                  <tr>
+                    <th scope="col">發票日期</th>
+                    <th scope="col">發票號碼</th>
+                    <th scope="col" className="num">金額</th>
+                    <th scope="col">性質</th>
+                    <th scope="col">商戶</th>
+                    <th scope="col">公司</th>
+                    <th scope="col">相片 / 檔案</th>
+                    <th scope="col">報銷日</th>
+                    <th scope="col">已報銷日期</th>
+                    <th scope="col">支付</th>
+                    <th scope="col">支付帳戶</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleEntries.map((entry, index) => {
+                    const editing = editingId === entry.id;
+                    const status = statusFromReimbursementDate(entry.reimbursement_date);
+                    return (
+                      <tr
+                        key={entry.id}
+                        className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""}`.trim()}
+                      >
+                        <td>{entry.document_date || "—"}</td>
+                        <td>{entry.invoice_number || "—"}</td>
+                        <td className="num">{formatAmount(entry.amount, entry.currency)}</td>
+                        <td>{natureLabel(entry.nature, natures)}</td>
+                        <td className="sheet-clip">
+                          <div>{entry.vendor_name || "—"}</div>
+                          {entry.description ? <div className="sheet-sub">{entry.description}</div> : null}
+                        </td>
+                        <td>{entry.company_name || "—"}</td>
+                        <td>
+                          {entry.file_path ? (
+                            <a
+                              href={`/api/files/${encodeURIComponent(entry.file_path)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {entry.file_name || "查看"}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>{entry.claim_day || "—"}</td>
+                        <td className={status === "claimed" ? "claimed-date" : "unclaimed-date"}>
+                          <input
+                            aria-label={`已報銷日期 ${entry.invoice_number || entry.company_name || entry.id}`}
+                            type="date"
+                            value={entry.reimbursement_date || ""}
+                            disabled={busyId === entry.id}
+                            onChange={(event) => onReimbursementDate(entry, event.target.value)}
+                          />
+                        </td>
+                        <td>{PAYMENT_SOURCE_LABELS[entry.payment_source]}</td>
+                        <td>
+                          {entry.counter_account_code} {entry.counter_account_name}
+                        </td>
+                        <td>
+                          <div className="sheet-actions">
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={() => {
+                                if (editingId === entry.id) {
+                                  setEditingId(null);
+                                  setDraft(null);
+                                  return;
+                                }
+                                setEditingId(entry.id);
+                                setDraft(draftFromEntry(entry));
+                              }}
+                            >
+                              {editing ? "取消" : "修改"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              onClick={() => onDelete(entry.id)}
+                            >
+                              刪除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {editingEntry && draft ? (
+              <form ref={editFormRef} className="edit-form" onSubmit={onSaveEdit}>
+                <p className="field-note">
+                  正在修改 {editingEntry.company_name || "這筆單據"}
+                  {editingEntry.invoice_number ? ` · ${editingEntry.invoice_number}` : ""}
+                </p>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor={`company-${editingEntry.id}`}>公司</label>
+                    <select
+                      id={`company-${editingEntry.id}`}
+                      value={draft.company_id}
+                      onChange={(e) => setDraft({ ...draft, company_id: e.target.value })}
                     >
-                      {editing ? "取消修改" : "修改"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => onDelete(entry.id)}
-                    >
-                      刪除
-                    </button>
+                      {companies.map((company) => (
+                        <option key={company.id} value={company.id}>
+                          {company.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  {editing ? (
-                    <form className="edit-form" onSubmit={onSaveEdit}>
-                      <div className="form-grid">
-                        <div className="field">
-                          <label htmlFor={`company-${entry.id}`}>公司</label>
-                          <select
-                            id={`company-${entry.id}`}
-                            value={draft.company_id}
-                            onChange={(e) => setDraft({ ...draft, company_id: e.target.value })}
-                          >
-                            {companies.map((company) => (
-                              <option key={company.id} value={company.id}>
-                                {company.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`amount-${entry.id}`}>金額</label>
-                          <input
-                            id={`amount-${entry.id}`}
-                            type="number"
-                            inputMode="decimal"
-                            step="0.01"
-                            value={draft.amount}
-                            onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
-                            required
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`currency-${entry.id}`}>貨幣</label>
-                          <input
-                            id={`currency-${entry.id}`}
-                            value={draft.currency}
-                            onChange={(e) =>
-                              setDraft({ ...draft, currency: e.target.value.toUpperCase() })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`doc-${entry.id}`}>發票日期</label>
-                          <input
-                            id={`doc-${entry.id}`}
-                            type="date"
-                            value={draft.document_date}
-                            onChange={(e) => setDraft({ ...draft, document_date: e.target.value })}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`day-${entry.id}`}>報銷日</label>
-                          <input
-                            id={`day-${entry.id}`}
-                            type="date"
-                            value={draft.claim_day}
-                            onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
-                          />
-                        </div>
-                        <div className="field" style={{ gridColumn: "1 / -1" }}>
-                          <PaymentFields
-                            source={draft.payment_source}
-                            code={draft.counter_account_code}
-                            idPrefix={`edit-${entry.id}`}
-                            onSourceChange={(source) =>
-                              setDraft((current) =>
-                                current ? { ...current, payment_source: source } : current,
-                              )
-                            }
-                            onCodeChange={(code) =>
-                              setDraft((current) =>
-                                current ? { ...current, counter_account_code: code } : current,
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`nature-${entry.id}`}>性質</label>
-                          <NatureSelect
-                            id={`nature-${entry.id}`}
-                            value={draft.nature}
-                            natures={natures}
-                            onChange={(value) => setDraft({ ...draft, nature: value })}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`reimburse-edit-${entry.id}`}>報銷日期</label>
-                          <input
-                            id={`reimburse-edit-${entry.id}`}
-                            type="date"
-                            value={draft.reimbursement_date}
-                            onChange={(e) =>
-                              setDraft({ ...draft, reimbursement_date: e.target.value })
-                            }
-                          />
-                          <p className="field-note">填了就是已報銷，留空就是未報銷。這不是報銷日。</p>
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`invoice-${entry.id}`}>發票／收據號碼</label>
-                          <input
-                            id={`invoice-${entry.id}`}
-                            value={draft.invoice_number}
-                            onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`vendor-${entry.id}`}>商戶</label>
-                          <input
-                            id={`vendor-${entry.id}`}
-                            value={draft.vendor_name}
-                            onChange={(e) => setDraft({ ...draft, vendor_name: e.target.value })}
-                          />
-                        </div>
-                        <div className="field" style={{ gridColumn: "1 / -1" }}>
-                          <label htmlFor={`desc-${entry.id}`}>說明</label>
-                          <textarea
-                            id={`desc-${entry.id}`}
-                            rows={2}
-                            value={draft.description}
-                            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                          />
-                        </div>
-                      </div>
-                      <button className="btn btn-primary" type="submit" disabled={busyId === entry.id}>
-                        {busyId === entry.id ? "儲存中…" : "儲存修改"}
-                      </button>
-                    </form>
-                  ) : null}
-                </article>
-              );
-            })}
+                  <div className="field">
+                    <label htmlFor={`amount-${editingEntry.id}`}>金額</label>
+                    <input
+                      id={`amount-${editingEntry.id}`}
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      value={draft.amount}
+                      onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`currency-${editingEntry.id}`}>貨幣</label>
+                    <input
+                      id={`currency-${editingEntry.id}`}
+                      value={draft.currency}
+                      onChange={(e) =>
+                        setDraft({ ...draft, currency: e.target.value.toUpperCase() })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`doc-${editingEntry.id}`}>發票日期</label>
+                    <input
+                      id={`doc-${editingEntry.id}`}
+                      type="date"
+                      value={draft.document_date}
+                      onChange={(e) => setDraft({ ...draft, document_date: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`day-${editingEntry.id}`}>報銷日</label>
+                    <input
+                      id={`day-${editingEntry.id}`}
+                      type="date"
+                      value={draft.claim_day}
+                      onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
+                    />
+                  </div>
+                  <div className="field" style={{ gridColumn: "1 / -1" }}>
+                    <PaymentFields
+                      source={draft.payment_source}
+                      code={draft.counter_account_code}
+                      idPrefix={`edit-${editingEntry.id}`}
+                      onSourceChange={(source) =>
+                        setDraft((current) =>
+                          current ? { ...current, payment_source: source } : current,
+                        )
+                      }
+                      onCodeChange={(code) =>
+                        setDraft((current) =>
+                          current ? { ...current, counter_account_code: code } : current,
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`nature-${editingEntry.id}`}>性質</label>
+                    <NatureSelect
+                      id={`nature-${editingEntry.id}`}
+                      value={draft.nature}
+                      natures={natures}
+                      onChange={(value) => setDraft({ ...draft, nature: value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`reimburse-edit-${editingEntry.id}`}>已報銷日期</label>
+                    <input
+                      id={`reimburse-edit-${editingEntry.id}`}
+                      type="date"
+                      value={draft.reimbursement_date}
+                      onChange={(e) =>
+                        setDraft({ ...draft, reimbursement_date: e.target.value })
+                      }
+                    />
+                    <p className="field-note">填了就是已報銷，留空就是未報銷。這不是報銷日。</p>
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`invoice-${editingEntry.id}`}>發票／收據號碼</label>
+                    <input
+                      id={`invoice-${editingEntry.id}`}
+                      value={draft.invoice_number}
+                      onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`vendor-${editingEntry.id}`}>商戶</label>
+                    <input
+                      id={`vendor-${editingEntry.id}`}
+                      value={draft.vendor_name}
+                      onChange={(e) => setDraft({ ...draft, vendor_name: e.target.value })}
+                    />
+                  </div>
+                  <div className="field" style={{ gridColumn: "1 / -1" }}>
+                    <label htmlFor={`desc-${editingEntry.id}`}>說明</label>
+                    <textarea
+                      id={`desc-${editingEntry.id}`}
+                      rows={2}
+                      value={draft.description}
+                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <button className="btn btn-primary" type="submit" disabled={busyId === editingEntry.id}>
+                  {busyId === editingEntry.id ? "儲存中…" : "儲存修改"}
+                </button>
+              </form>
+            ) : null}
           </div>
         )}
       </section>

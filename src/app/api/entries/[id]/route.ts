@@ -62,7 +62,7 @@ export async function PUT(request: Request, { params }: Params) {
   const claimDay = normalizeUpdateDate(parsed.data.claim_day);
   if (!claimDay.ok) return jsonError("報銷日須為 YYYY-MM-DD。");
   const reimbursementDate = normalizeUpdateDate(parsed.data.reimbursement_date);
-  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
+  if (!reimbursementDate.ok) return jsonError("已報銷日期須為 YYYY-MM-DD。");
   if (!getCompany(parsed.data.company_id)) {
     return jsonError("找不到所選公司。", 404);
   }
@@ -117,10 +117,10 @@ export async function PATCH(request: Request, { params }: Params) {
 
   const parsed = reimbursementSchema.safeParse(body);
   if (!parsed.success) {
-    return jsonError(parsed.error.issues[0]?.message || "報銷日期無效。");
+    return jsonError(parsed.error.issues[0]?.message || "已報銷日期無效。");
   }
   const reimbursementDate = parseIsoDate(parsed.data.reimbursement_date ?? "");
-  if (!reimbursementDate.ok) return jsonError("報銷日期須為 YYYY-MM-DD。");
+  if (!reimbursementDate.ok) return jsonError("已報銷日期須為 YYYY-MM-DD。");
   const entry = setReimbursementDate(id, reimbursementDate.value);
   if (!entry) return jsonError("找不到此記錄。", 404);
   return NextResponse.json({ entry });

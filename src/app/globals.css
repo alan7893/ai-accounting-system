@@ -397,9 +397,219 @@ table.data th {
   padding-top: 0.2rem;
 }
 
+.sheet-block {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.chart-grid {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.chart-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: #fffdf8;
+  padding: 0.75rem 0.8rem 0.85rem;
+}
+
+.chart-card h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.chart-note {
+  margin: 0.25rem 0 0.7rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.bar-chart {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.chart-row {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.chart-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+
+.chart-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-amount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chart-count {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.chart-track {
+  height: 0.55rem;
+  border-radius: 999px;
+  background: #e6eeea;
+  overflow: hidden;
+}
+
+.chart-bar {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.sheet-scroll-hint {
+  margin: 0;
+}
+
+.sheet-scroll {
+  overflow-x: auto;
+  overflow-y: clip;
+  border: 1px solid #c9d2cd;
+  border-radius: 0.45rem;
+  background: #fffdf8;
+  -webkit-overflow-scrolling: touch;
+}
+
+table.sheet {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+table.sheet th,
+table.sheet td {
+  border-right: 1px solid #d7dfdb;
+  border-bottom: 1px solid #d7dfdb;
+  padding: 0.28rem 0.48rem;
+  vertical-align: middle;
+  white-space: nowrap;
+  background: #fffdf8;
+  text-align: left;
+}
+
+table.sheet th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #e7eeea;
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 0.75rem;
+  box-shadow: inset 0 -1px 0 #c9d2cd;
+}
+
+table.sheet th.num,
+table.sheet td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+table.sheet tr.sheet-alt td {
+  background: #f7f4ec;
+}
+
+table.sheet tr.sheet-editing td {
+  background: #e7f2ec;
+}
+
+table.sheet td.claimed-date,
+table.sheet tr.sheet-alt td.claimed-date,
+table.sheet tr.sheet-editing td.claimed-date {
+  background: #e7f6ee;
+}
+
+table.sheet td.unclaimed-date,
+table.sheet tr.sheet-alt td.unclaimed-date {
+  background: #fff6ee;
+}
+
+table.sheet tr.sheet-editing td.unclaimed-date {
+  background: #e7f2ec;
+}
+
+table.sheet td.sheet-clip {
+  white-space: normal;
+  max-width: 14rem;
+}
+
+.sheet-sub {
+  margin-top: 0.12rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.3;
+  white-space: normal;
+}
+
+table.sheet a {
+  color: var(--brand-deep);
+  text-decoration: underline;
+}
+
+table.sheet input[type="date"] {
+  width: 9.6rem;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 0.3rem;
+  padding: 0.15rem 0.3rem;
+  min-height: 2rem;
+  font-size: 16px;
+}
+
+.sheet-actions {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.sheet-actions .btn {
+  min-height: 2rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.35rem;
+  font-size: 0.78rem;
+}
+
+.sheet-block .edit-form {
+  margin-top: 0.15rem;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: #fffdf8;
+}
+
 @media (min-width: 720px) {
   .nature-fields {
     grid-template-columns: minmax(8.5rem, 11rem) minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 800px) {
+  .chart-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }
 
