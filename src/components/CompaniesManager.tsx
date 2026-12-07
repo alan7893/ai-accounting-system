@@ -98,17 +98,11 @@ export function CompaniesManager({ initialCompanies }: Props) {
   }
 
   return (
-    <div style={{ display: "grid", gap: "1.25rem" }}>
-      <section className="panel rise" style={{ padding: "1.2rem", borderRadius: "1rem" }}>
-        <h2
-          style={{
-            margin: "0 0 1rem",
-            fontFamily: "var(--font-display), serif",
-            fontSize: "1.35rem",
-          }}
-        >
+    <div className="stack">
+      <section className="panel rise card-pad">
+        <h1 className="page-title page-title-sm" style={{ marginBottom: "1rem" }}>
           {title}
-        </h2>
+        </h1>
         <form
           onSubmit={onSubmit}
           style={{ display: "grid", gap: "0.85rem", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}
@@ -144,14 +138,8 @@ export function CompaniesManager({ initialCompanies }: Props) {
         {error ? <div className="banner err" style={{ marginTop: "1rem" }}>{error}</div> : null}
       </section>
 
-      <section className="panel rise" style={{ padding: "1.2rem", borderRadius: "1rem" }}>
-        <h2
-          style={{
-            margin: "0 0 1rem",
-            fontFamily: "var(--font-display), serif",
-            fontSize: "1.35rem",
-          }}
-        >
+      <section className="panel rise card-pad">
+        <h2 className="page-title page-title-sm" style={{ marginBottom: "1rem" }}>
           公司列表（{companies.length}）
         </h2>
         {companies.length === 0 ? (
