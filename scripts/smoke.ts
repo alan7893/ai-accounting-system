@@ -84,17 +84,21 @@ async function main() {
     throw new Error("Smoke failed: invoice date filter matched Claim day.");
   }
 
-  const found = filtered.some((e) => e.id === entry.id && e.file_path === fileName);
+  if (entry.file_path !== "SMOKE-001.png" || entry.file_name !== "SMOKE-001.png") {
+    throw new Error("Smoke failed: attachment was not renamed to the invoice number.");
+  }
+  const renamedAbsolute = path.join(getUploadsDir(), "SMOKE-001.png");
+  if (!fs.existsSync(renamedAbsolute) || fs.existsSync(absolute)) {
+    throw new Error("Smoke failed: stored file was not renamed.");
+  }
+
+  const found = filtered.some((e) => e.id === entry.id && e.file_path === "SMOKE-001.png");
   if (!found) {
     throw new Error("Smoke failed: entry not found after filter.");
   }
 
-  if (!fs.existsSync(absolute)) {
-    throw new Error("Smoke failed: uploaded file missing.");
-  }
-
   deleteEntry(entry.id);
-  deleteUpload(fileName);
+  deleteUpload("SMOKE-001.png");
   deleteCompany(company.id);
 
   console.log("SMOKE_OK");
@@ -103,7 +107,7 @@ async function main() {
       {
         companyId: company.id,
         entryId: entry.id,
-        file: fileName,
+        file: entry.file_path,
         filteredCount: filtered.length,
       },
       null,

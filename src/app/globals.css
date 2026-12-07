@@ -37,6 +37,8 @@
 html,
 body {
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 body {
@@ -63,8 +65,15 @@ textarea {
 
 .app-shell {
   width: min(1100px, calc(100% - 2rem));
+  max-width: 100%;
+  min-width: 0;
   margin: 0 auto;
   padding: 1.25rem 0 3rem;
+}
+
+.app-shell > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .panel {
@@ -72,6 +81,8 @@ textarea {
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
   backdrop-filter: blur(8px);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .field {
@@ -251,6 +262,8 @@ table.data th {
   gap: 1rem;
   flex-wrap: wrap;
   align-items: end;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .page-title {
@@ -296,6 +309,130 @@ table.data th {
   background: var(--brand);
   border-color: var(--brand);
   color: #f7fffb;
+}
+
+.ledger-panel {
+  position: relative;
+  padding: 0.35rem 1.1rem 1.1rem;
+  border-radius: 0.35rem 1rem 1rem 1rem;
+}
+
+.company-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.28rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 0 0.95rem;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.company-tab {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  background: rgba(15, 92, 76, 0.06);
+  color: var(--muted);
+  border-radius: 0.7rem 0.7rem 0 0;
+  padding: 0.5rem 0.85rem 0.45rem;
+  min-height: 44px;
+  max-width: min(22rem, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.2;
+}
+
+.company-tab[aria-selected="true"] {
+  background: #fffdf8;
+  color: var(--brand-deep);
+  font-weight: 700;
+  position: relative;
+  z-index: 1;
+  margin-bottom: -1px;
+  padding-bottom: calc(0.45rem + 1px);
+}
+
+.file-link {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--brand-deep);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(28, 36, 33, 0.72);
+}
+
+.lightbox-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(960px, 100%);
+  max-height: min(92vh, 900px);
+  padding: 0.85rem;
+  border-radius: 1rem;
+  background: #fffdf8;
+  box-shadow: var(--shadow);
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.lightbox-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightbox-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.45rem;
+}
+
+.lightbox-image {
+  width: 100%;
+  max-height: calc(92vh - 6.5rem);
+  object-fit: contain;
+  border-radius: 0.6rem;
+  background: #fff;
+}
+
+.lightbox-frame {
+  width: 100%;
+  height: min(70vh, 720px);
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: #fff;
+}
+
+.lightbox-fallback {
+  padding: 0.4rem 0.2rem 0.8rem;
+  color: var(--muted);
 }
 
 .nature-fields {
@@ -400,6 +537,8 @@ table.data th {
 .sheet-block {
   display: grid;
   gap: 0.85rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chart-grid {
@@ -485,6 +624,8 @@ table.data th {
 .sheet-scroll {
   overflow-x: auto;
   overflow-y: clip;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid #c9d2cd;
   border-radius: 0.45rem;
   background: #fffdf8;
@@ -626,5 +767,14 @@ table.sheet input[type="date"] {
   .entry-actions .btn,
   .page-head .btn {
     flex: 1 1 auto;
+  }
+
+  .company-tabs {
+    flex-wrap: wrap;
+    scrollbar-width: thin;
+  }
+
+  .company-tab {
+    max-width: 100%;
   }
 }

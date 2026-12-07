@@ -14,6 +14,7 @@ type Props = {
   extractionAvailable: boolean;
   extractionReason?: string;
   initialPaymentSource?: PaymentSource;
+  initialCompanyId?: string;
 };
 
 type StoredFile = {
@@ -30,6 +31,7 @@ export function EntryComposer({
   extractionAvailable,
   extractionReason,
   initialPaymentSource = "bank",
+  initialCompanyId = "",
 }: Props) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -41,7 +43,11 @@ export function EntryComposer({
   const [storedFile, setStoredFile] = useState<StoredFile | null>(null);
 
   const [companyId, setCompanyId] = useState(
-    companies[0]?.id ? String(companies[0].id) : "",
+    initialCompanyId && companies.some((company) => String(company.id) === initialCompanyId)
+      ? initialCompanyId
+      : companies[0]?.id
+        ? String(companies[0].id)
+        : "",
   );
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("HKD");
@@ -241,7 +247,11 @@ export function EntryComposer({
         setError(data.error || "儲存失敗。");
         return;
       }
-      router.push(paymentSource === "director" ? "/?source=director" : "/");
+      const next = new URLSearchParams();
+      if (paymentSource === "director") next.set("source", "director");
+      if (companyId) next.set("companyId", companyId);
+      const query = next.toString();
+      router.push(query ? `/?${query}` : "/");
       router.refresh();
     } catch {
       setError("無法連線到伺服器。");
