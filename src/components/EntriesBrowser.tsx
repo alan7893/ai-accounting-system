@@ -6,8 +6,15 @@ import { EntryCharts } from "@/components/EntryCharts";
 import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
 import { PaymentFields, PaymentSourceTabs } from "@/components/PaymentFields";
+import { invoiceDateRange, type InvoicePeriod } from "@/lib/hk-period";
+import { describeActiveFilters } from "@/lib/list-filters";
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
-import { PAYMENT_SOURCE_LABELS, type PaymentSource } from "@/lib/payment";
+import {
+  BANK_COUNTER_ACCOUNTS,
+  DIRECTOR_COUNTER_ACCOUNTS,
+  PAYMENT_SOURCE_LABELS,
+  type PaymentSource,
+} from "@/lib/payment";
 import { statusFromReimbursementDate } from "@/lib/reimbursement";
 import type { Company, Entry, MatchMode } from "@/lib/types";
 
@@ -33,6 +40,13 @@ type Draft = {
   vendor_name: string;
   description: string;
 };
+
+const DATE_PRESETS: { id: InvoicePeriod; label: string }[] = [
+  { id: "month", label: "本月" },
+  { id: "last-month", label: "上月" },
+  { id: "quarter", label: "本季" },
+  { id: "year", label: "今年" },
+];
 
 const MODE_HINT: Record<MatchMode, string> = {
   filter:
@@ -108,7 +122,10 @@ export function EntriesBrowser({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [preview, setPreview] = useState<Entry | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [hintOpen, setHintOpen] = useState(false);
   const editFormRef = useRef<HTMLFormElement>(null);
+  const hintCloseRef = useRef<HTMLButtonElement>(null);
 
   const visibleEntries = useMemo(
     () =>
@@ -124,10 +141,73 @@ export function EntriesBrowser({
     [visibleEntries],
   );
   const editingEntry = visibleEntries.find((entry) => entry.id === editingId) ?? null;
+  const claimedCount = visibleEntries.filter(
+    (entry) => statusFromReimbursementDate(entry.reimbursement_date) === "claimed",
+  ).length;
+  const openCount = visibleEntries.length - claimedCount;
+  const activeFilters = useMemo(
+    () =>
+      describeActiveFilters({
+        claimStatus,
+        dateFrom,
+        dateTo,
+        claimDayFrom,
+        claimDayTo,
+        amountMin,
+        amountMax,
+        sort,
+      }),
+    [claimStatus, dateFrom, dateTo, claimDayFrom, claimDayTo, amountMin, amountMax, sort],
+  );
+  const presetRanges = DATE_PRESETS.map((preset) => ({
+    ...preset,
+    ...invoiceDateRange(preset.id),
+  }));
+  const activePreset = presetRanges.find((preset) => preset.from === dateFrom && preset.to === dateTo)?.id ?? "";
+  const filtersNarrow =
+    Boolean(companyId) ||
+    match !== "filter" ||
+    q.trim() !== "" ||
+    searchAmount !== "" ||
+    activeFilters.length > 0;
+  const bookEmpty = initialEntries.length === 0 && entries.length === 0;
 
   useEffect(() => {
     if (editingId !== null) editFormRef.current?.scrollIntoView({ block: "nearest" });
   }, [editingId]);
+
+  useEffect(() => {
+    if (!hintOpen) return;
+    hintCloseRef.current?.focus();
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setHintOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hintOpen]);
+
+  function resetFilters() {
+    setCompanyId("");
+    setDateFrom("");
+    setDateTo("");
+    setClaimDayFrom("");
+    setClaimDayTo("");
+    setAmountMin("");
+    setAmountMax("");
+    setQ("");
+    setSearchAmount("");
+    setClaimStatus("");
+    setSort("");
+    setMatch("filter");
+    setEntries(initialEntries);
+    setError(null);
+  }
+
+  function fillInvoicePreset(period: InvoicePeriod) {
+    const range = invoiceDateRange(period);
+    setDateFrom(range.from);
+    setDateTo(range.to);
+  }
 
   async function applyFilters(overrides?: { sort?: string; paymentSource?: PaymentSource }) {
     setLoading(true);
@@ -251,8 +331,11 @@ export function EntriesBrowser({
     }
   }
 
+  const bankAccount = BANK_COUNTER_ACCOUNTS[0];
+  const directorAccount = DIRECTOR_COUNTER_ACCOUNTS[0];
+
   return (
-    <div style={{ display: "grid", gap: "1.1rem" }}>
+    <div className="list-page">
       <section className="panel ledger-panel rise">
         <div className="company-tabs" role="tablist" aria-label="公司">
           <button
@@ -278,152 +361,93 @@ export function EntriesBrowser({
             </button>
           ))}
         </div>
-        <div className="page-head">
-          <div>
-            <h1 className="page-title">單據列表</h1>
-            <p className="page-lead">
-              上方是公司資料夾。支付分頁仍然分開銀行支付和董事墊支。發票日期是單據上的日期。報銷日是拍照當天。已報銷日期填了就是已報銷，留空就是未報銷。
-            </p>
-          </div>
-          <Link className="btn btn-primary" href={newEntryHref(paymentSource, companyId)}>
-            新增單據
-          </Link>
+        <div className="title-row">
+          <h1 className="page-title">單據列表</h1>
+          <button
+            type="button"
+            className="info-btn"
+            aria-label="日期與搜尋說明"
+            aria-expanded={hintOpen}
+            onClick={() => setHintOpen(true)}
+          >
+            ⓘ
+          </button>
         </div>
 
-        <PaymentSourceTabs
-          value={paymentSource}
-          onChange={(next) => {
-            setPaymentSource(next);
-            void applyFilters({ paymentSource: next });
+        <div style={{ marginTop: "0.85rem" }}>
+          <PaymentSourceTabs
+            value={paymentSource}
+            onChange={(next) => {
+              setPaymentSource(next);
+              void applyFilters({ paymentSource: next });
+            }}
+          />
+          <p className="account-line">
+            {bankAccount.code} {bankAccount.name} / {directorAccount.code} {directorAccount.name}
+          </p>
+        </div>
+
+        <form
+          style={{ marginTop: "0.9rem" }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void applyFilters();
           }}
-        />
-        <p className="field-note" style={{ marginTop: "0.7rem" }}>
-          銀行支付預設入 2000-0001 BOC Bank Account。董事墊支預設入 3000-0001 Director C/A。
-        </p>
-
-        <div className="mode-switch" role="group" aria-label="搜尋方式">
-          {(
-            [
-              ["filter", "一般篩選"],
-              ["exact", "完全相符"],
-              ["similar", "相近"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              className="btn btn-secondary"
-              aria-pressed={match === value}
-              onClick={() => setMatch(value)}
-            >
-              {label}
+        >
+          <div className="filter-bar">
+            <div className="search-field">
+              <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="2" />
+                <path d="M16 16.5 20 20.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+              <input
+                id="q"
+                value={q}
+                aria-label={match === "filter" ? "關鍵字" : "字句"}
+                enterKeyHint="search"
+                onChange={(e) => setQ(e.target.value)}
+                placeholder={
+                  match === "similar" ? "公司名稱或性質" : match === "exact" ? "完整字句" : "商戶／發票號／說明／性質"
+                }
+              />
+            </div>
+            <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? "篩選中…" : "套用"}
             </button>
-          ))}
-        </div>
-        <p className="field-note" style={{ marginTop: "0.7rem" }}>
-          {MODE_HINT[match]}
-        </p>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              aria-expanded={filtersOpen}
+              aria-controls="advanced-filters"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              篩選
+              {activeFilters.length > 0 ? <span className="filter-count">{activeFilters.length}</span> : null}
+            </button>
+          </div>
 
-        <div className="form-grid" style={{ marginTop: "0.9rem" }}>
-          <div className="field">
-            <label htmlFor="filter-claim">報銷狀態</label>
-            <select
-              id="filter-claim"
-              value={claimStatus}
-              onChange={(e) => setClaimStatus(e.target.value)}
-            >
-              <option value="">全部</option>
-              <option value="unclaimed">未報銷</option>
-              <option value="claimed">已報銷</option>
-            </select>
+          <div className="mode-switch" role="group" aria-label="搜尋方式" style={{ marginTop: "0.7rem" }}>
+            {(
+              [
+                ["filter", "一般篩選"],
+                ["exact", "完全相符"],
+                ["similar", "相近"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="btn btn-secondary"
+                aria-pressed={match === value}
+                onClick={() => setMatch(value)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="field">
-            <label htmlFor="date-from">發票日期由</label>
-            <input
-              id="date-from"
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="date-to">發票日期至</label>
-            <input
-              id="date-to"
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="claim-day-from">報銷日由</label>
-            <input
-              id="claim-day-from"
-              type="date"
-              value={claimDayFrom}
-              onChange={(e) => setClaimDayFrom(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="claim-day-to">報銷日至</label>
-            <input
-              id="claim-day-to"
-              type="date"
-              value={claimDayTo}
-              onChange={(e) => setClaimDayTo(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="amount-min">金額由</label>
-            <input
-              id="amount-min"
-              type="number"
-              inputMode="decimal"
-              step="0.01"
-              value={amountMin}
-              onChange={(e) => setAmountMin(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="amount-max">金額至</label>
-            <input
-              id="amount-max"
-              type="number"
-              inputMode="decimal"
-              step="0.01"
-              value={amountMax}
-              onChange={(e) => setAmountMax(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="sort">排序</label>
-            <select
-              id="sort"
-              value={sort}
-              onChange={(e) => {
-                setSort(e.target.value);
-                void applyFilters({ sort: e.target.value });
-              }}
-            >
-              <option value="">發票日期（新到舊）</option>
-              <option value="reimbursement_date:desc">已報銷日期（新到舊）</option>
-              <option value="reimbursement_date:asc">已報銷日期（舊到新）</option>
-            </select>
-            <p className="field-note">依已報銷日期排序時，未填日期的單據排在最後。</p>
-          </div>
-          <div className="field">
-            <label htmlFor="q">{match === "filter" ? "關鍵字" : "字句"}</label>
-            <input
-              id="q"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={
-                match === "similar" ? "公司名稱或性質" : match === "exact" ? "完整字句" : "商戶／發票號／說明／性質"
-              }
-            />
-          </div>
+
           {match !== "filter" ? (
-            <div className="field">
+            <div className="field" style={{ marginTop: "0.75rem" }}>
               <label htmlFor="search-amount">搜尋金額</label>
               <input
                 id="search-amount"
@@ -438,57 +462,200 @@ export function EntriesBrowser({
               </p>
             </div>
           ) : null}
-        </div>
-        <div style={{ marginTop: "0.9rem", display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
-          <button className="btn btn-primary" type="button" onClick={() => void applyFilters()} disabled={loading}>
-            {loading ? "篩選中…" : "套用篩選"}
-          </button>
-          <button
-            className="btn btn-secondary"
-            type="button"
-            onClick={() => {
-              setCompanyId("");
-              setDateFrom("");
-              setDateTo("");
-              setClaimDayFrom("");
-              setClaimDayTo("");
-              setAmountMin("");
-              setAmountMax("");
-              setQ("");
-              setSearchAmount("");
-              setClaimStatus("");
-              setSort("");
-              setMatch("filter");
-              setEntries(initialEntries);
-              setError(null);
-            }}
-          >
-            重設
-          </button>
-        </div>
-        {error ? <div className="banner err" style={{ marginTop: "0.9rem" }}>{error}</div> : null}
+
+          {!filtersOpen && activeFilters.length > 0 ? (
+            <ul className="filter-chips" aria-label="已選篩選">
+              {activeFilters.map((label) => (
+                <li key={label}>{label}</li>
+              ))}
+            </ul>
+          ) : null}
+
+          <div id="advanced-filters" className="filter-drawer" hidden={!filtersOpen}>
+            <div className="field">
+              <label htmlFor="filter-claim">報銷狀態</label>
+              <select
+                id="filter-claim"
+                value={claimStatus}
+                onChange={(e) => setClaimStatus(e.target.value)}
+              >
+                <option value="">全部</option>
+                <option value="unclaimed">未報銷</option>
+                <option value="claimed">已報銷</option>
+              </select>
+            </div>
+
+            <div>
+              <div className="shortcut-row" role="group" aria-label="發票日期快捷">
+                {presetRanges.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-pressed={activePreset === preset.id}
+                    onClick={() => fillInvoicePreset(preset.id)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className={`range-pair ${activePreset ? "is-filled" : ""}`} style={{ marginTop: "0.55rem" }}>
+                <div className="field">
+                  <label htmlFor="date-from">發票日期由</label>
+                  <input
+                    id="date-from"
+                    type="date"
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                  />
+                </div>
+                <span className="range-arrow" aria-hidden="true">
+                  →
+                </span>
+                <div className="field">
+                  <label htmlFor="date-to">發票日期至</label>
+                  <input id="date-to" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+                </div>
+              </div>
+              {dateFrom || dateTo ? (
+                <p className="range-filled-note">
+                  已填發票日期 {dateFrom || "…"} → {dateTo || "…"}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="range-pair">
+              <div className="field">
+                <label htmlFor="claim-day-from">報銷日由</label>
+                <input
+                  id="claim-day-from"
+                  type="date"
+                  value={claimDayFrom}
+                  onChange={(e) => setClaimDayFrom(e.target.value)}
+                />
+              </div>
+              <span className="range-arrow" aria-hidden="true">
+                →
+              </span>
+              <div className="field">
+                <label htmlFor="claim-day-to">報銷日至</label>
+                <input
+                  id="claim-day-to"
+                  type="date"
+                  value={claimDayTo}
+                  onChange={(e) => setClaimDayTo(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="range-pair">
+              <div className="field">
+                <label htmlFor="amount-min">金額由</label>
+                <input
+                  id="amount-min"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  value={amountMin}
+                  onChange={(e) => setAmountMin(e.target.value)}
+                />
+              </div>
+              <span className="range-arrow" aria-hidden="true">
+                →
+              </span>
+              <div className="field">
+                <label htmlFor="amount-max">金額至</label>
+                <input
+                  id="amount-max"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  value={amountMax}
+                  onChange={(e) => setAmountMax(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="sort">排序</label>
+              <select
+                id="sort"
+                value={sort}
+                onChange={(e) => {
+                  setSort(e.target.value);
+                  void applyFilters({ sort: e.target.value });
+                }}
+              >
+                <option value="">發票日期（新到舊）</option>
+                <option value="reimbursement_date:desc">已報銷日期（新到舊）</option>
+                <option value="reimbursement_date:asc">已報銷日期（舊到新）</option>
+              </select>
+              <p className="field-note">依已報銷日期排序時，未填日期的單據排在最後。</p>
+            </div>
+
+            <div className="filter-actions">
+              <button className="btn btn-primary" type="submit" disabled={loading}>
+                {loading ? "篩選中…" : "套用篩選"}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={resetFilters}>
+                重設篩選
+              </button>
+            </div>
+          </div>
+        </form>
+        {error ? (
+          <div className="banner err" style={{ marginTop: "0.9rem" }}>
+            {error}
+          </div>
+        ) : null}
       </section>
 
-      <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
-        <div className="page-head" style={{ marginBottom: "0.8rem" }}>
-          <strong>共 {visibleEntries.length} 筆</strong>
-          <span style={{ color: "var(--muted)" }}>
-            目前列表金額合計（未換匯）：{total.toLocaleString("zh-HK", { minimumFractionDigits: 2 })}
+      <section className="hero-card" aria-label="目前列表合計">
+        <p className="hero-kicker">共 {visibleEntries.length} 筆</p>
+        <p className="hero-total">
+          {total.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+        </p>
+        <p className="hero-note">目前列表金額合計 · 未換匯</p>
+        <div className="hero-meta">
+          <span className="hero-badge is-open">
+            待報銷 <strong>{openCount}</strong>
+          </span>
+          <span className="hero-badge is-claimed">
+            已報銷 <strong>{claimedCount}</strong>
           </span>
         </div>
+      </section>
 
+      <EntryCharts entries={visibleEntries} natures={natures} />
+
+      <section className="panel rise card-pad">
         {visibleEntries.length === 0 ? (
-          <div className="banner">
-            {initialEntries.length === 0 && entries.length === 0
-              ? "尚無單據。可先建立公司，再新增並上傳收據。"
-              : companyId
-                ? "此公司在這個支付方式下沒有符合的單據。可改公司分頁、支付分頁，或放寬篩選。"
-                : "此支付方式沒有符合的單據。可改另一個分頁，或放寬篩選。"}
+          <div className="empty-state">
+            <svg className="empty-icon" viewBox="0 0 72 72" aria-hidden="true">
+              <rect x="16" y="8" width="32" height="44" rx="4" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="M24 20h16M24 28h16M24 36h10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              <circle cx="48" cy="48" r="14" fill="#f7f8f6" stroke="currentColor" strokeWidth="2" />
+              <path d="M48 42v8M44 46h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+            <p className="empty-title">{bookEmpty ? "尚無單據" : filtersNarrow ? "沒有符合的單據" : "此支付方式沒有單據"}</p>
+            <p className="empty-copy">
+              {bookEmpty
+                ? "可先建立公司，再新增並上傳收據。"
+                : filtersNarrow
+                  ? companyId
+                    ? "此公司在目前支付方式與篩選下沒有單據。"
+                    : "目前支付方式與篩選下沒有單據。"
+                  : "可改另一個支付分頁，或新增一筆。"}
+            </p>
+            {filtersNarrow && !bookEmpty ? (
+              <button className="btn btn-secondary" type="button" onClick={resetFilters}>
+                重設篩選
+              </button>
+            ) : null}
           </div>
         ) : (
           <div className="sheet-block">
-            <EntryCharts entries={visibleEntries} natures={natures} />
-            <p className="field-note sheet-scroll-hint">向左右滑動可看全部欄位。表頭會固定在表格上方。</p>
+            <p className="field-note sheet-scroll-hint">上下或左右滑動可看全部欄位。表頭會固定。</p>
             <div className="sheet-scroll" role="region" aria-label="單據表格" tabIndex={0}>
               <table className="sheet">
                 <thead>
@@ -540,13 +707,18 @@ export function EntriesBrowser({
                         </td>
                         <td>{entry.claim_day || "—"}</td>
                         <td className={status === "claimed" ? "claimed-date" : "unclaimed-date"}>
-                          <input
-                            aria-label={`已報銷日期 ${entry.invoice_number || entry.company_name || entry.id}`}
-                            type="date"
-                            value={entry.reimbursement_date || ""}
-                            disabled={busyId === entry.id}
-                            onChange={(event) => onReimbursementDate(entry, event.target.value)}
-                          />
+                          <div className="reimburse-cell">
+                            <span className={`status-badge ${status === "claimed" ? "is-claimed" : "is-open"}`}>
+                              {status === "claimed" ? "已報銷" : "待報銷"}
+                            </span>
+                            <input
+                              aria-label={`已報銷日期 ${entry.invoice_number || entry.company_name || entry.id}`}
+                              type="date"
+                              value={entry.reimbursement_date || ""}
+                              disabled={busyId === entry.id}
+                              onChange={(event) => onReimbursementDate(entry, event.target.value)}
+                            />
+                          </div>
                         </td>
                         <td>{PAYMENT_SOURCE_LABELS[entry.payment_source]}</td>
                         <td>
@@ -724,6 +896,51 @@ export function EntriesBrowser({
           mimeType={preview.mime_type}
           onClose={() => setPreview(null)}
         />
+      ) : null}
+      <Link
+        className={`fab${filtersOpen || hintOpen ? " is-hidden" : ""}`}
+        href={newEntryHref(paymentSource, companyId)}
+        aria-hidden={filtersOpen || hintOpen ? true : undefined}
+        tabIndex={filtersOpen || hintOpen ? -1 : undefined}
+      >
+        <span className="fab-plus" aria-hidden="true">
+          +
+        </span>
+        新增單據
+      </Link>
+      {hintOpen ? (
+        <div
+          className="hint-layer"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setHintOpen(false);
+          }}
+        >
+          <div className="hint-dialog" role="dialog" aria-modal="true" aria-labelledby="list-hint-title">
+            <div className="hint-head">
+              <h2 id="list-hint-title">日期與搜尋</h2>
+              <button
+                ref={hintCloseRef}
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setHintOpen(false)}
+              >
+                關閉
+              </button>
+            </div>
+            <h3>發票日期</h3>
+            <p>單據上印的日期。</p>
+            <h3>報銷日</h3>
+            <p>拍照當天（香港時間）。</p>
+            <h3>已報銷日期</h3>
+            <p>填了就是已報銷，留空就是未報銷。這不是報銷日。</p>
+            <h3>一般篩選</h3>
+            <p>{MODE_HINT.filter}</p>
+            <h3>完全相符</h3>
+            <p>{MODE_HINT.exact}</p>
+            <h3>相近</h3>
+            <p>{MODE_HINT.similar}</p>
+          </div>
+        </div>
       ) : null}
     </div>
   );

@@ -5,7 +5,6 @@ import { usePathname, useRouter } from "next/navigation";
 
 const links = [
   { href: "/", label: "單據" },
-  { href: "/entries/new", label: "新增單據" },
   { href: "/companies", label: "公司" },
   { href: "/settings", label: "設定" },
 ];

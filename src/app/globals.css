@@ -1288,6 +1288,11 @@ table.sheet input[type="date"] {
   font-weight: 500;
 }
 
+.fab.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .login-shell {
   min-height: 100vh;
   display: grid;
