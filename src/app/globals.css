@@ -784,6 +784,22 @@ table.data tbody tr:hover td {
   text-align: left;
 }
 
+a.file-link {
+  display: inline;
+}
+
+.voucher-cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+table.sheet tr.sheet-highlight td {
+  background: color-mix(in srgb, var(--gold) 28%, #fff);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-deep) 22%, transparent);
+}
+
 .lightbox {
   position: fixed;
   inset: 0;

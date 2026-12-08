@@ -4,6 +4,12 @@ import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
+import {
+  ALAN_CLAIM_TAB_NAME,
+  alanClaimSheetUrl,
+  bossSheetRowUrl,
+  sheetGidForLedgerKind,
+} from "@/lib/boss-sheet-links";
 import { invoiceDateRange, hongKongCalendar, type InvoicePeriod } from "@/lib/hk-period";
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
 import {
@@ -40,6 +46,8 @@ type Props = {
   natures: NatureChoice[];
   initialTab?: DocumentsTab;
   initialCompanyId?: string;
+  /** Deep-link from Google Sheet: /?tab=boss&voucher=623 */
+  initialVoucher?: number | null;
 };
 
 type Draft = {
@@ -255,6 +263,7 @@ export function ClaimsBrowser({
   natures,
   initialTab = "employee",
   initialCompanyId = "",
+  initialVoucher = null,
 }: Props) {
   const [tab, setTab] = useState<DocumentsTab>(initialTab);
   const [companyId, setCompanyId] = useState(initialCompanyId);
@@ -276,8 +285,19 @@ export function ClaimsBrowser({
   const [preview, setPreview] = useState<PreviewDoc | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [columnSort, setColumnSort] = useState<SortState | null>(null);
-  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>({});
+  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>(() => {
+    if (initialVoucher != null && (initialTab === "boss" || initialTab === "director_ca")) {
+      return { voucher_no: { mode: "equals", value: String(initialVoucher) } };
+    }
+    return {};
+  });
+  const [highlightVoucher, setHighlightVoucher] = useState<number | null>(
+    initialVoucher != null && (initialTab === "boss" || initialTab === "director_ca")
+      ? initialVoucher
+      : null,
+  );
   const editFormRef = useRef<HTMLFormElement>(null);
+  const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
 
   const tableColumns = useMemo(() => columnsForTab(tab), [tab]);
 
@@ -343,6 +363,13 @@ export function ClaimsBrowser({
   useEffect(() => {
     if (editingId !== null) editFormRef.current?.scrollIntoView({ block: "nearest" });
   }, [editingId]);
+
+  useEffect(() => {
+    if (highlightVoucher == null) return;
+    const node = highlightedRowRef.current;
+    if (!node) return;
+    node.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [highlightVoucher, displayedRows]);
 
   function setRowsForTab(kind: DocumentsTab, next: EmployeeClaim[] | BossClaim[] | Cheque[]) {
     if (kind === "employee") setEmployeeClaims(next as EmployeeClaim[]);
@@ -620,6 +647,7 @@ export function ClaimsBrowser({
                 setTab(kind);
                 setEditingId(null);
                 setDraft(null);
+                setHighlightVoucher(null);
                 clearColumnControls();
                 void applyFilters({ kind });
               }}
@@ -628,6 +656,19 @@ export function ClaimsBrowser({
             </button>
           ))}
         </div>
+        {tab === "boss" ? (
+          <p className="field-note" style={{ marginTop: "0.65rem" }}>
+            對照舊表：
+            <a
+              className="file-link"
+              href={alanClaimSheetUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              打開 Google Sheet「{ALAN_CLAIM_TAB_NAME}」
+            </a>
+          </p>
+        ) : null}
 
         <form
           style={{ marginTop: "0.9rem" }}
@@ -897,14 +938,41 @@ export function ClaimsBrowser({
                   {displayedRows.map((row, index) => {
                     const editing = editingId === row.id;
                     const paid = statusFromPaidAt(row.paid_at);
+                    const bossRow = isBossTab(tab) ? (row as BossClaim) : null;
+                    const isHighlighted =
+                      highlightVoucher != null && bossRow?.voucher_no === highlightVoucher;
+                    const sheetHref =
+                      bossRow?.sheet_row != null
+                        ? bossSheetRowUrl(
+                            bossRow.sheet_row,
+                            sheetGidForLedgerKind(bossRow.ledger_kind),
+                          )
+                        : null;
                     return (
                       <tr
                         key={row.id}
-                        className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""}`.trim()}
+                        ref={isHighlighted ? highlightedRowRef : undefined}
+                        data-voucher-no={bossRow?.voucher_no ?? undefined}
+                        className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""} ${isHighlighted ? "sheet-highlight" : ""}`.trim()}
                       >
                         <td>{personLabel(tab, row)}</td>
                         {isBossTab(tab) ? (
-                          <td>{(row as BossClaim).voucher_no ?? "—"}</td>
+                          <td>
+                            <div className="voucher-cell">
+                              <span>{bossRow?.voucher_no ?? "—"}</span>
+                              {sheetHref ? (
+                                <a
+                                  className="file-link"
+                                  href={sheetHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Google Sheet 第 ${bossRow?.sheet_row} 列`}
+                                >
+                                  Sheet
+                                </a>
+                              ) : null}
+                            </div>
+                          </td>
                         ) : null}
                         <td>{row.document_date || "—"}</td>
                         <td>{row.invoice_number || "—"}</td>

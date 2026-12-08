@@ -144,6 +144,8 @@ export type BossClaim = DocumentBase & {
   counter_account_code: string | null;
   counter_account_name: string | null;
   voucher_no: number | null;
+  /** Google Sheet row on the historical tab; null until mapped. Never invent. */
+  sheet_row: number | null;
   ledger_kind: BossLedgerKind;
 };
 
