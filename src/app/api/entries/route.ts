@@ -7,6 +7,7 @@ import { createEntry, getCompany, listEntries, listNatures } from "@/lib/db";
 import { acceptSubmittedNature } from "@/lib/nature";
 import { readClaimDayFromImage } from "@/lib/exif-date";
 import { resolvePayment } from "@/lib/payment";
+import { enqueueEntryBackup } from "@/lib/google-backup";
 import { resolveUploadPath, saveUpload } from "@/lib/storage";
 import type { ClaimStatus, EntrySort, MatchMode, PaymentSource, SortOrder } from "@/lib/types";
 
@@ -227,6 +228,7 @@ export async function POST(request: Request) {
     mime_type: fileMeta?.mimeType ?? null,
   });
 
+  enqueueEntryBackup(entry);
   return NextResponse.json({ entry }, { status: 201 });
 }
 

@@ -82,6 +82,7 @@ function migrate(db: Database.Database): void {
     "counter_account_name",
     "counter_account_name TEXT NOT NULL DEFAULT 'BOC Bank Account'",
   );
+  ensureColumn(db, "entries", "drive_file_id", "drive_file_id TEXT");
   db.exec(`
     CREATE TABLE IF NOT EXISTS natures (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -373,6 +374,18 @@ function orderBy(filters: EntryFilters): string {
     `;
   }
   return "ORDER BY COALESCE(e.document_date, e.created_at) DESC, e.id DESC";
+}
+
+export function getEntryDriveFileId(id: number): string | null {
+  const row = getDb()
+    .prepare(`SELECT drive_file_id FROM entries WHERE id = ?`)
+    .get(id) as { drive_file_id: string | null } | undefined;
+  const value = row?.drive_file_id?.trim();
+  return value ? value : null;
+}
+
+export function setEntryDriveFileId(id: number, fileId: string): void {
+  getDb().prepare(`UPDATE entries SET drive_file_id = ? WHERE id = ?`).run(fileId, id);
 }
 
 export function getEntry(id: number): Entry | undefined {
