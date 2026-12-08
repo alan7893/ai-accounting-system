@@ -12,6 +12,17 @@ import {
   DIRECTOR_COUNTER_ACCOUNTS,
 } from "@/lib/payment";
 import { statusFromPaidAt } from "@/lib/paid-at";
+import {
+  applyColumnFilters,
+  columnFiltersActive,
+  columnsForTab,
+  nextSortState,
+  sortRowsByColumn,
+  uniqueSelectOptions,
+  type ColumnFilterMap,
+  type SortState,
+  type TableColumnDef,
+} from "@/lib/table-columns";
 import type {
   BossClaim,
   Cheque,
@@ -159,6 +170,82 @@ function newHref(tab: DocumentsTab, companyId: string) {
   return query ? `${base}?${query}` : base;
 }
 
+type ClaimRow = EmployeeClaim | BossClaim | Cheque;
+
+function counterAccountLabel(row: BossClaim) {
+  const code = row.counter_account_code || "";
+  const name = row.counter_account_name || "";
+  return `${code} ${name}`.trim() || "—";
+}
+
+function filterValueForColumn(
+  tab: DocumentsTab,
+  row: ClaimRow,
+  column: string,
+  natures: NatureChoice[],
+): string | number | null | boolean {
+  switch (column) {
+    case "name":
+      return personLabel(tab, row);
+    case "voucher_no":
+      return isBossTab(tab) ? ((row as BossClaim).voucher_no ?? null) : null;
+    case "document_date":
+      return row.document_date;
+    case "invoice_number":
+      return row.invoice_number;
+    case "amount":
+      return Number(row.amount) || 0;
+    case "nature":
+      return natureLabel(row.nature, natures);
+    case "vendor_name":
+      return row.vendor_name;
+    case "company_name":
+      return row.company_name || null;
+    case "claim_day":
+      return tab === "employee" ? (row as EmployeeClaim).claim_day : null;
+    case "counter_account":
+      return isBossTab(tab) ? counterAccountLabel(row as BossClaim) : null;
+    case "cheque_number":
+      return tab === "cheque" ? (row as Cheque).cheque_number : null;
+    case "cheque_date":
+      return tab === "cheque" ? (row as Cheque).cheque_date : null;
+    case "has_attachment":
+      return Boolean(row.file_path);
+    case "has_warranty":
+      return Boolean(row.has_warranty);
+    case "paid_at":
+      return statusFromPaidAt(row.paid_at);
+    default:
+      return null;
+  }
+}
+
+function sortValueForColumn(
+  tab: DocumentsTab,
+  row: ClaimRow,
+  column: string,
+  natures: NatureChoice[],
+): string | number | null | boolean {
+  if (column === "paid_at") return row.paid_at;
+  return filterValueForColumn(tab, row, column, natures);
+}
+
+function selectOptionLabel(columnId: string, value: string): string {
+  if (columnId === "paid_at") {
+    if (value === "paid") return "已付";
+    if (value === "unpaid") return "未付";
+  }
+  if (columnId === "has_warranty") {
+    if (value === "true") return "有保養";
+    if (value === "false") return "無保養";
+  }
+  if (columnId === "has_attachment") {
+    if (value === "true") return "有附件";
+    if (value === "false") return "無附件";
+  }
+  return value;
+}
+
 export function ClaimsBrowser({
   companies,
   initialEmployeeClaims,
@@ -188,7 +275,11 @@ export function ClaimsBrowser({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [preview, setPreview] = useState<PreviewDoc | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [columnSort, setColumnSort] = useState<SortState | null>(null);
+  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>({});
   const editFormRef = useRef<HTMLFormElement>(null);
+
+  const tableColumns = useMemo(() => columnsForTab(tab), [tab]);
 
   const rows = useMemo(() => {
     const list =
@@ -202,12 +293,27 @@ export function ClaimsBrowser({
     return list.filter((row) => !companyId || String(row.company_id) === companyId);
   }, [tab, employeeClaims, bossClaims, directorClaims, cheques, companyId]);
 
+  const displayedRows = useMemo(() => {
+    const filtered = applyColumnFilters(rows, columnFilters, (row, column) =>
+      filterValueForColumn(tab, row, column, natures),
+    );
+    if (!columnSort) return filtered;
+    const def = tableColumns.find((column) => column.id === columnSort.column);
+    if (!def || def.interactive === false) return filtered;
+    return sortRowsByColumn(filtered, {
+      column: columnSort.column,
+      direction: columnSort.direction,
+      valueType: def.valueType,
+      getValue: (row, column) => sortValueForColumn(tab, row, column, natures),
+    });
+  }, [rows, columnFilters, columnSort, tab, natures, tableColumns]);
+
   const total = useMemo(
-    () => rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
-    [rows],
+    () => displayedRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
+    [displayedRows],
   );
-  const paidCount = rows.filter((row) => statusFromPaidAt(row.paid_at) === "paid").length;
-  const unpaidCount = rows.length - paidCount;
+  const paidCount = displayedRows.filter((row) => statusFromPaidAt(row.paid_at) === "paid").length;
+  const unpaidCount = displayedRows.length - paidCount;
 
   const presetRanges = DATE_PRESETS.map((preset) => ({
     ...preset,
@@ -230,7 +336,9 @@ export function ClaimsBrowser({
     hasWarranty !== "" ||
     dateFrom !== "" ||
     dateTo !== "" ||
-    sort !== "";
+    sort !== "" ||
+    columnSort !== null ||
+    columnFiltersActive(columnFilters);
 
   useEffect(() => {
     if (editingId !== null) editFormRef.current?.scrollIntoView({ block: "nearest" });
@@ -243,6 +351,11 @@ export function ClaimsBrowser({
     else setCheques(next as Cheque[]);
   }
 
+  function clearColumnControls() {
+    setColumnSort(null);
+    setColumnFilters({});
+  }
+
   function resetFilters() {
     setCompanyId("");
     setDateFrom("");
@@ -251,11 +364,32 @@ export function ClaimsBrowser({
     setHasWarranty("");
     setSort("");
     setQ("");
+    clearColumnControls();
     setEmployeeClaims(initialEmployeeClaims);
     setBossClaims(initialBossClaims);
     setDirectorClaims(initialDirectorClaims);
     setCheques(initialCheques);
     setError(null);
+  }
+
+  function setColumnFilter(columnId: string, mode: "contains" | "equals", value: string) {
+    setColumnFilters((prev) => {
+      const next = { ...prev };
+      if (!value.trim()) {
+        delete next[columnId];
+      } else {
+        next[columnId] = { mode, value };
+      }
+      return next;
+    });
+  }
+
+  function selectOptionsForColumn(column: TableColumnDef): string[] {
+    if (column.id === "paid_at") return ["unpaid", "paid"];
+    if (column.id === "has_warranty" || column.id === "has_attachment") return ["true", "false"];
+    return uniqueSelectOptions(
+      rows.map((row) => filterValueForColumn(tab, row, column.id, natures)),
+    );
   }
 
   function fillInvoicePreset(period: InvoicePeriod) {
@@ -486,6 +620,7 @@ export function ClaimsBrowser({
                 setTab(kind);
                 setEditingId(null);
                 setDraft(null);
+                clearColumnControls();
                 void applyFilters({ kind });
               }}
             >
@@ -603,6 +738,7 @@ export function ClaimsBrowser({
                 value={sort}
                 onChange={(e) => {
                   setSort(e.target.value);
+                  setColumnSort(null);
                   void applyFilters({ sort: e.target.value });
                 }}
               >
@@ -631,7 +767,8 @@ export function ClaimsBrowser({
 
       <section className="hero-card" aria-label="目前列表合計">
         <p className="hero-kicker">
-          {TAB_LABELS[tab]} · 共 {rows.length} 筆
+          {TAB_LABELS[tab]} · 共 {displayedRows.length} 筆
+          {displayedRows.length !== rows.length ? `（篩選自 ${rows.length}）` : ""}
         </p>
         <p className="hero-total">
           {total.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -664,35 +801,100 @@ export function ClaimsBrowser({
           </div>
         ) : (
           <div className="sheet-block">
-            <p className="field-note sheet-scroll-hint">上下或左右滑動可看全部欄位。</p>
+            <p className="field-note sheet-scroll-hint">
+              點欄位名稱排序（再按一次改升降序）。各欄下方可直接篩選。上下或左右滑動可看全部欄位。
+            </p>
+            {(columnSort || columnFiltersActive(columnFilters)) && (
+              <div className="filter-actions" style={{ margin: 0 }}>
+                <button className="btn btn-secondary" type="button" onClick={clearColumnControls}>
+                  清除欄位排序／篩選
+                </button>
+              </div>
+            )}
             <div className="sheet-scroll" role="region" aria-label="單據表格" tabIndex={0}>
               <table className="sheet">
                 <thead>
                   <tr>
-                    <th scope="col">姓名</th>
-                    {isBossTab(tab) ? <th scope="col">憑證號</th> : null}
-                    <th scope="col">發票日期</th>
-                    <th scope="col">發票號碼</th>
-                    <th scope="col" className="num">金額</th>
-                    <th scope="col">性質</th>
-                    <th scope="col">商戶</th>
-                    <th scope="col">公司</th>
-                    {tab === "employee" ? <th scope="col">報銷日</th> : null}
-                    {isBossTab(tab) ? <th scope="col">董事帳戶</th> : null}
-                    {tab === "cheque" ? (
-                      <>
-                        <th scope="col">支票號碼</th>
-                        <th scope="col">支票日期</th>
-                      </>
-                    ) : null}
-                    <th scope="col">相片 / 檔案</th>
-                    <th scope="col">保養</th>
-                    <th scope="col">已付日期</th>
-                    <th scope="col">操作</th>
+                    {tableColumns.map((column) => {
+                      if (column.interactive === false) {
+                        return (
+                          <th key={column.id} scope="col" className={column.className}>
+                            {column.label}
+                          </th>
+                        );
+                      }
+                      const active = columnSort?.column === column.id;
+                      const direction = active ? columnSort?.direction : null;
+                      const filter = columnFilters[column.id];
+                      const filterMode = column.filterControl === "select" ? "equals" : "contains";
+                      return (
+                        <th
+                          key={column.id}
+                          scope="col"
+                          className={`sheet-col-head${column.className ? ` ${column.className}` : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className={`sheet-sort-btn${active ? " is-active" : ""}`}
+                            aria-label={`依${column.label}排序`}
+                            aria-pressed={active ? true : undefined}
+                            onClick={() => setColumnSort(nextSortState(columnSort, column.id))}
+                          >
+                            <span>{column.label}</span>
+                            <span className="sheet-sort-indicator" aria-hidden="true">
+                              {direction === "asc" ? "↑" : direction === "desc" ? "↓" : "↕"}
+                            </span>
+                          </button>
+                          {column.filterControl === "select" ? (
+                            <select
+                              className="sheet-col-filter"
+                              aria-label={`篩選${column.label}`}
+                              value={filter?.value ?? ""}
+                              onChange={(event) =>
+                                setColumnFilter(column.id, filterMode, event.target.value)
+                              }
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <option value="">全部</option>
+                              {selectOptionsForColumn(column).map((option) => (
+                                <option key={option} value={option}>
+                                  {selectOptionLabel(column.id, option)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="sheet-col-filter"
+                              type="search"
+                              enterKeyHint="search"
+                              placeholder="包含…"
+                              aria-label={`篩選${column.label}`}
+                              value={filter?.value ?? ""}
+                              onChange={(event) =>
+                                setColumnFilter(column.id, filterMode, event.target.value)
+                              }
+                              onClick={(event) => event.stopPropagation()}
+                            />
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row, index) => {
+                  {displayedRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={tableColumns.length}>
+                        <div className="empty-state" style={{ padding: "1.2rem 0.5rem" }}>
+                          <p className="empty-title">沒有符合欄位篩選的單據</p>
+                          <button className="btn btn-secondary" type="button" onClick={clearColumnControls}>
+                            清除欄位排序／篩選
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
+                  {displayedRows.map((row, index) => {
                     const editing = editingId === row.id;
                     const paid = statusFromPaidAt(row.paid_at);
                     return (
