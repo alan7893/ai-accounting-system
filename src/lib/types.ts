@@ -106,6 +106,8 @@ export type DocumentFilters = {
   sort?: "document_date" | "paid_at";
   order?: SortOrder;
   ledgerKind?: BossLedgerKind;
+  /** true = only 有保養; false = only without; omit = all */
+  hasWarranty?: boolean;
 };
 
 /** Shared invoice/receipt fields on the three new ledgers. */
@@ -121,6 +123,7 @@ export type DocumentBase = {
   description: string | null;
   nature: string | null;
   paid_at: string | null;
+  has_warranty: boolean;
   file_path: string | null;
   file_name: string | null;
   mime_type: string | null;

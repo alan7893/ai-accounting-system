@@ -24,6 +24,7 @@ import { bossAttachmentStem, nextBossVoucherNo } from "@/lib/voucher";
 const EMPLOYEE_COLUMNS = `
   e.id, e.employee_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature, e.claim_day, e.paid_at,
+  e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
 `;
@@ -32,6 +33,7 @@ const BOSS_COLUMNS = `
   e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
   e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.ledger_kind,
+  e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
 `;
@@ -40,6 +42,7 @@ const CHEQUE_COLUMNS = `
   e.id, e.writer_name, e.cheque_number, e.cheque_date, e.bank_account_code, e.bank_account_name,
   e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature, e.paid_at,
+  e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
 `;
@@ -112,16 +115,23 @@ function buildWhere(
   } else if (filters.paidStatus === "unpaid") {
     where.push(`(${alias}.paid_at IS NULL OR ${alias}.paid_at = '')`);
   }
+  if (filters.hasWarranty === true) {
+    where.push(`${alias}.has_warranty = 1`);
+  } else if (filters.hasWarranty === false) {
+    where.push(`(${alias}.has_warranty = 0 OR ${alias}.has_warranty IS NULL)`);
+  }
   if (filters.q?.trim()) {
+    const qText = filters.q.trim();
     const nameOr = extraNameColumns.map((col) => `${alias}.${col} LIKE @q`).join(" OR ");
     const voucherOr = options?.includeVoucherNo
       ? ` OR CAST(${alias}.voucher_no AS TEXT) LIKE @q`
       : "";
+    const warrantyOr = /保養/.test(qText) ? ` OR ${alias}.has_warranty = 1` : "";
     where.push(
       `(${nameOr ? `${nameOr} OR ` : ""}${alias}.vendor_name LIKE @q OR ${alias}.invoice_number LIKE @q
-        OR ${alias}.description LIKE @q OR ${alias}.nature LIKE @q OR c.name LIKE @q${voucherOr})`,
+        OR ${alias}.description LIKE @q OR ${alias}.nature LIKE @q OR c.name LIKE @q${voucherOr}${warrantyOr})`,
     );
-    params.q = `%${filters.q.trim()}%`;
+    params.q = `%${qText}%`;
   }
   return { where, params };
 }
@@ -148,8 +158,23 @@ function isUniqueConstraintError(error: unknown): boolean {
   return code === "SQLITE_CONSTRAINT_UNIQUE" || /UNIQUE constraint failed/i.test(message);
 }
 
-function presentPaid<T extends { paid_at: string | null }>(row: T): T {
-  return { ...row, paid_at: emptyToNull(row.paid_at) };
+function asWarrantyFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === "1";
+}
+
+function presentPaid<T extends { paid_at: string | null; has_warranty?: unknown }>(
+  row: T,
+): T & { has_warranty: boolean } {
+  return {
+    ...row,
+    paid_at: emptyToNull(row.paid_at),
+    has_warranty: asWarrantyFlag(row.has_warranty),
+  };
+}
+
+function warrantyToDb(value: boolean | null | undefined, existing?: boolean): number {
+  if (value === undefined) return existing ? 1 : 0;
+  return value ? 1 : 0;
 }
 
 function reservedPaths(db: ReturnType<typeof getDb>, exclude?: { table: string; id: number }): string[] {
@@ -239,6 +264,7 @@ type CommonWrite = {
   description?: string | null;
   nature?: string | null;
   paid_at?: string | null;
+  has_warranty?: boolean | null;
   file_path?: string | null;
   file_name?: string | null;
   mime_type?: string | null;
@@ -258,6 +284,7 @@ function commonFields(input: CommonWrite) {
     description: emptyToNull(input.description),
     nature: emptyToNull(input.nature),
     paid_at: emptyToNull(input.paid_at),
+    has_warranty: warrantyToDb(input.has_warranty),
     file_path: emptyToNull(input.file_path),
     file_name: emptyToNull(input.file_name),
     mime_type: emptyToNull(input.mime_type),
@@ -303,11 +330,13 @@ export function createEmployeeClaim(
     .prepare(
       `INSERT INTO employee_claims (
          employee_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
-         description, nature, claim_day, paid_at, file_path, file_name, mime_type, extraction_status,
+         description, nature, claim_day, paid_at, has_warranty,
+         file_path, file_name, mime_type, extraction_status,
          drive_file_id, legacy_entry_id
        ) VALUES (
          @employee_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
-         @description, @nature, @claim_day, @paid_at, @file_path, @file_name, @mime_type, @extraction_status,
+         @description, @nature, @claim_day, @paid_at, @has_warranty,
+         @file_path, @file_name, @mime_type, @extraction_status,
          @drive_file_id, @legacy_entry_id
        )`,
     )
@@ -344,6 +373,7 @@ export function updateEmployeeClaim(
            nature = @nature,
            claim_day = @claim_day,
            paid_at = @paid_at,
+           has_warranty = @has_warranty,
            updated_at = datetime('now')
        WHERE id = @id`,
     )
@@ -360,6 +390,7 @@ export function updateEmployeeClaim(
       nature: nextText(input.nature, existing.nature),
       claim_day: nextText(input.claim_day, existing.claim_day),
       paid_at: nextText(input.paid_at, existing.paid_at),
+      has_warranty: warrantyToDb(input.has_warranty, existing.has_warranty),
     });
   applyClaimAttachmentRename("employee_claims", id);
   return getEmployeeClaim(id);
@@ -498,12 +529,12 @@ export function createBossClaim(
   const insertSql = `INSERT INTO boss_claims (
          boss_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
          description, nature, counter_account_code, counter_account_name, paid_at,
-         voucher_no, ledger_kind,
+         voucher_no, ledger_kind, has_warranty,
          file_path, file_name, mime_type, extraction_status, drive_file_id, legacy_entry_id
        ) VALUES (
          @boss_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
          @description, @nature, @counter_account_code, @counter_account_name, @paid_at,
-         @voucher_no, @ledger_kind,
+         @voucher_no, @ledger_kind, @has_warranty,
          @file_path, @file_name, @mime_type, @extraction_status, @drive_file_id, @legacy_entry_id
        )`;
 
@@ -588,6 +619,7 @@ export function updateBossClaim(
            counter_account_code = @counter_account_code,
            counter_account_name = @counter_account_name,
            paid_at = @paid_at,
+           has_warranty = @has_warranty,
            updated_at = datetime('now')
        WHERE id = @id`,
     )
@@ -605,6 +637,7 @@ export function updateBossClaim(
       counter_account_code: account.counter_account_code,
       counter_account_name: account.counter_account_name,
       paid_at: nextText(input.paid_at, existing.paid_at),
+      has_warranty: warrantyToDb(input.has_warranty, existing.has_warranty),
     });
   applyClaimAttachmentRename("boss_claims", id);
   return getBossClaim(id);
@@ -711,12 +744,14 @@ export function createCheque(
       `INSERT INTO cheques (
          writer_name, cheque_number, cheque_date, bank_account_code, bank_account_name,
          company_id, amount, currency, document_date, invoice_number, vendor_name,
-         description, nature, paid_at, file_path, file_name, mime_type, extraction_status,
+         description, nature, paid_at, has_warranty,
+         file_path, file_name, mime_type, extraction_status,
          drive_file_id, legacy_entry_id
        ) VALUES (
          @writer_name, @cheque_number, @cheque_date, @bank_account_code, @bank_account_name,
          @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
-         @description, @nature, @paid_at, @file_path, @file_name, @mime_type, @extraction_status,
+         @description, @nature, @paid_at, @has_warranty,
+         @file_path, @file_name, @mime_type, @extraction_status,
          @drive_file_id, @legacy_entry_id
        )`,
     )
@@ -778,6 +813,7 @@ export function updateCheque(
            description = @description,
            nature = @nature,
            paid_at = @paid_at,
+           has_warranty = @has_warranty,
            updated_at = datetime('now')
        WHERE id = @id`,
     )
@@ -797,6 +833,7 @@ export function updateCheque(
       description: nextText(input.description, existing.description),
       nature: nextText(input.nature, existing.nature),
       paid_at: nextText(input.paid_at, existing.paid_at),
+      has_warranty: warrantyToDb(input.has_warranty, existing.has_warranty),
     });
   applyClaimAttachmentRename("cheques", id);
   return getCheque(id);

@@ -24,6 +24,7 @@ const updateSchema = z.object({
   invoice_number: z.string().trim().optional().nullable(),
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
+  has_warranty: z.boolean().optional(),
 });
 
 const paidSchema = z.object({

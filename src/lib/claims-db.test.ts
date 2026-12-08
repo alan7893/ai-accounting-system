@@ -255,4 +255,88 @@ describe("claims tables", () => {
     assert.equal(claim.file_name, "654.pdf");
     assert.ok(fs.existsSync(path.join(uploads, "654.pdf")));
   });
+
+  it("allows boss / employee / Director C/A rows with no receipt file", () => {
+    const company = createCompany({ name: "無收據" });
+    const boss = createBossClaim({
+      boss_name: "手動",
+      company_id: company.id,
+      amount: 123.45,
+    });
+    assert.equal(boss.file_path, null);
+    assert.equal(boss.voucher_no, 654);
+
+    const director = createBossClaim({
+      boss_name: "往來手動",
+      company_id: company.id,
+      amount: 10,
+      ledger_kind: "director_ca",
+    });
+    assert.equal(director.file_path, null);
+    assert.equal(director.voucher_no, 655);
+
+    const employee = createEmployeeClaim({
+      employee_name: "員工手動",
+      company_id: company.id,
+      amount: 8,
+    });
+    assert.equal(employee.file_path, null);
+  });
+
+  it("shares one voucher sequence between boss reimbursement and Director C/A", () => {
+    const company = createCompany({ name: "共用序號" });
+    const a = createBossClaim({
+      boss_name: "A",
+      company_id: company.id,
+      amount: 1,
+      ledger_kind: "reimbursement",
+    });
+    const b = createBossClaim({
+      boss_name: "B",
+      company_id: company.id,
+      amount: 2,
+      ledger_kind: "director_ca",
+    });
+    const c = createBossClaim({
+      boss_name: "C",
+      company_id: company.id,
+      amount: 3,
+      ledger_kind: "reimbursement",
+    });
+    assert.deepEqual([a.voucher_no, b.voucher_no, c.voucher_no], [654, 655, 656]);
+  });
+
+  it("stores and filters 有保養 on claim rows", () => {
+    const company = createCompany({ name: "保養公司" });
+    const uploads = path.join(dataDir, "uploads");
+    fs.mkdirSync(uploads, { recursive: true });
+    fs.writeFileSync(path.join(uploads, "phone.jpg"), "x");
+
+    createBossClaim({
+      boss_name: "有保養",
+      company_id: company.id,
+      amount: 9999,
+      file_path: "phone.jpg",
+      file_name: "phone.jpg",
+      mime_type: "image/jpeg",
+      has_warranty: true,
+    });
+    createBossClaim({
+      boss_name: "無保養",
+      company_id: company.id,
+      amount: 50,
+      has_warranty: false,
+    });
+    createEmployeeClaim({
+      employee_name: "員工有保養",
+      company_id: company.id,
+      amount: 100,
+      has_warranty: true,
+    });
+
+    assert.equal(listBossClaims({ hasWarranty: true }).length, 1);
+    assert.equal(listBossClaims({ hasWarranty: false }).length, 1);
+    assert.equal(listEmployeeClaims({ hasWarranty: true }).length, 1);
+    assert.equal(listBossClaims({ hasWarranty: true })[0]?.has_warranty, true);
+  });
 });
