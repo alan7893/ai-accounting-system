@@ -202,6 +202,7 @@ export function ReportsView({ companies, initialMonth, initialCompanyId }: Props
                   <tr>
                     <th>類型</th>
                     <th>姓名</th>
+                    <th>憑證號</th>
                     <th>公司</th>
                     <th>發票日期</th>
                     <th className="num">金額</th>
@@ -214,8 +215,13 @@ export function ReportsView({ companies, initialMonth, initialCompanyId }: Props
                 <tbody>
                   {report.rows.map((row) => (
                     <tr key={`${row.kind}-${row.id}`}>
-                      <td>{CLAIM_KIND_LABELS[row.kind]}</td>
+                      <td>
+                        {row.kind === "boss" && row.ledger_kind === "director_ca"
+                          ? "Director C/A"
+                          : CLAIM_KIND_LABELS[row.kind]}
+                      </td>
                       <td>{row.name}</td>
+                      <td>{row.voucher_no ?? "—"}</td>
                       <td>{row.company_name}</td>
                       <td>{row.document_date || "—"}</td>
                       <td className="num">

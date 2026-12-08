@@ -16,6 +16,11 @@ export const DIRECTOR_COUNTER_ACCOUNTS: readonly CounterAccount[] = [
   { code: "3001-0002", name: "Director C/A - T" },
 ];
 
+/** Default counter for new boss reimbursement / Director C/A entries. */
+export const DEFAULT_BOSS_COUNTER_ACCOUNT: CounterAccount =
+  DIRECTOR_COUNTER_ACCOUNTS.find((account) => account.code === "3001-0001") ??
+  DIRECTOR_COUNTER_ACCOUNTS[0];
+
 export const PAYMENT_SOURCE_LABELS: Record<PaymentSource, string> = {
   bank: "銀行支付",
   director: "董事墊支",

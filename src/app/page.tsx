@@ -1,12 +1,14 @@
 import { ClaimsBrowser } from "@/components/ClaimsBrowser";
 import { listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
 import { listCompanies, listNatures } from "@/lib/db";
-import type { ClaimKind } from "@/lib/types";
+import type { DocumentsTab } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-function parseTab(value: string | undefined): ClaimKind {
-  if (value === "boss" || value === "cheque" || value === "employee") return value;
+function parseTab(value: string | undefined): DocumentsTab {
+  if (value === "boss" || value === "cheque" || value === "employee" || value === "director_ca") {
+    return value;
+  }
   return "employee";
 }
 
@@ -30,7 +32,8 @@ export default async function HomePage({
       <ClaimsBrowser
         companies={companies}
         initialEmployeeClaims={listEmployeeClaims()}
-        initialBossClaims={listBossClaims()}
+        initialBossClaims={listBossClaims({ ledgerKind: "reimbursement" })}
+        initialDirectorClaims={listBossClaims({ ledgerKind: "director_ca" })}
         initialCheques={listCheques()}
         natures={natures}
         initialTab={parseTab(requestedTab)}

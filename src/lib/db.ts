@@ -199,6 +199,12 @@ function ensureClaimTables(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_cheques_paid ON cheques(paid_at);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cheques_legacy ON cheques(legacy_entry_id);
   `);
+  ensureColumn(db, "boss_claims", "voucher_no", "voucher_no INTEGER");
+  ensureColumn(db, "boss_claims", "ledger_kind", "ledger_kind TEXT NOT NULL DEFAULT 'reimbursement'");
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_voucher ON boss_claims(voucher_no);
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_ledger_kind ON boss_claims(ledger_kind);
+  `);
 }
 
 function seedExpenseNatures(db: Database.Database): void {

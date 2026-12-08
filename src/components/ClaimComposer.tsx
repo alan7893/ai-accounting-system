@@ -6,11 +6,12 @@ import { NatureSelect } from "@/components/NatureSelect";
 import { natureMismatchMessage, type NatureChoice } from "@/lib/nature";
 import {
   BANK_COUNTER_ACCOUNTS,
+  DEFAULT_BOSS_COUNTER_ACCOUNT,
   DIRECTOR_COUNTER_ACCOUNTS,
 } from "@/lib/payment";
 import type { Company } from "@/lib/types";
 
-export type ClaimComposerMode = "employee" | "boss" | "cheque";
+export type ClaimComposerMode = "employee" | "boss" | "director_ca" | "cheque";
 
 type Props = {
   mode: ClaimComposerMode;
@@ -32,12 +33,14 @@ type ClaimDaySource = "empty" | "exif" | "user";
 const API_PATH: Record<ClaimComposerMode, string> = {
   employee: "/api/employee-claims",
   boss: "/api/boss-claims",
+  director_ca: "/api/boss-claims",
   cheque: "/api/cheques",
 };
 
 const TAB_PARAM: Record<ClaimComposerMode, string> = {
   employee: "employee",
   boss: "boss",
+  director_ca: "director_ca",
   cheque: "cheque",
 };
 
@@ -68,7 +71,7 @@ export function ClaimComposer({
   const [employeeName, setEmployeeName] = useState("");
   const [bossName, setBossName] = useState("");
   const [writerName, setWriterName] = useState("");
-  const [counterCode, setCounterCode] = useState(DIRECTOR_COUNTER_ACCOUNTS[0].code);
+  const [counterCode, setCounterCode] = useState(DEFAULT_BOSS_COUNTER_ACCOUNT.code);
   const [bankCode, setBankCode] = useState(BANK_COUNTER_ACCOUNTS[0].code);
   const [chequeNumber, setChequeNumber] = useState("");
   const [chequeDate, setChequeDate] = useState("");
@@ -96,7 +99,7 @@ export function ClaimComposer({
 
   const personNameOk = useMemo(() => {
     if (mode === "employee") return employeeName.trim().length > 0;
-    if (mode === "boss") return bossName.trim().length > 0;
+    if (mode === "boss" || mode === "director_ca") return bossName.trim().length > 0;
     return writerName.trim().length > 0;
   }, [mode, employeeName, bossName, writerName]);
 
@@ -251,7 +254,12 @@ export function ClaimComposer({
         form.append("claim_day_cleared", claimDaySource === "user" && !claimDay ? "1" : "0");
       } else if (mode === "boss") {
         form.append("boss_name", bossName.trim());
-        form.append("counter_account_code", counterCode);
+        form.append("counter_account_code", counterCode || DEFAULT_BOSS_COUNTER_ACCOUNT.code);
+        form.append("ledger_kind", "reimbursement");
+      } else if (mode === "director_ca") {
+        form.append("boss_name", bossName.trim() || "Director");
+        form.append("counter_account_code", DEFAULT_BOSS_COUNTER_ACCOUNT.code);
+        form.append("ledger_kind", "director_ca");
       } else {
         form.append("writer_name", writerName.trim());
         form.append("bank_account_code", bankCode);
@@ -441,6 +449,29 @@ export function ClaimComposer({
                   </option>
                 ))}
               </select>
+            </div>
+          </>
+        ) : null}
+        {mode === "director_ca" ? (
+          <>
+            <div className="field">
+              <label htmlFor={`${idPrefix}-boss`}>姓名 *</label>
+              <input
+                id={`${idPrefix}-boss`}
+                value={bossName}
+                onChange={(e) => setBossName(e.target.value)}
+                placeholder="Director"
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`${idPrefix}-counter-locked`}>董事往來帳戶</label>
+              <input
+                id={`${idPrefix}-counter-locked`}
+                value={`${DEFAULT_BOSS_COUNTER_ACCOUNT.code} ${DEFAULT_BOSS_COUNTER_ACCOUNT.name}`}
+                readOnly
+              />
+              <p className="field-note">Director C/A 分頁固定使用此科目，無需選擇類型。</p>
             </div>
           </>
         ) : null}

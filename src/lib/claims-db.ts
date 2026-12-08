@@ -5,12 +5,13 @@ import { hongKongCalendar } from "@/lib/hk-period";
 import { isPaid, statusFromPaidAt } from "@/lib/paid-at";
 import {
   BANK_COUNTER_ACCOUNTS,
-  DIRECTOR_COUNTER_ACCOUNTS,
+  DEFAULT_BOSS_COUNTER_ACCOUNT,
   resolvePayment,
 } from "@/lib/payment";
 import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
 import type {
   BossClaim,
+  BossLedgerKind,
   Cheque,
   ClaimKind,
   DocumentFilters,
@@ -18,6 +19,7 @@ import type {
   ReportRow,
   ReportSummary,
 } from "@/lib/types";
+import { bossAttachmentStem, nextBossVoucherNo } from "@/lib/voucher";
 
 const EMPLOYEE_COLUMNS = `
   e.id, e.employee_name, e.company_id, c.name AS company_name, e.amount, e.currency,
@@ -29,7 +31,7 @@ const EMPLOYEE_COLUMNS = `
 const BOSS_COLUMNS = `
   e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
-  e.counter_account_code, e.counter_account_name, e.paid_at,
+  e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.ledger_kind,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
 `;
@@ -81,6 +83,7 @@ function buildWhere(
   alias: string,
   filters: DocumentFilters,
   extraNameColumns: string[] = [],
+  options?: { includeVoucherNo?: boolean },
 ): { where: string[]; params: Record<string, unknown> } {
   const where: string[] = [];
   const params: Record<string, unknown> = {};
@@ -111,13 +114,38 @@ function buildWhere(
   }
   if (filters.q?.trim()) {
     const nameOr = extraNameColumns.map((col) => `${alias}.${col} LIKE @q`).join(" OR ");
+    const voucherOr = options?.includeVoucherNo
+      ? ` OR CAST(${alias}.voucher_no AS TEXT) LIKE @q`
+      : "";
     where.push(
       `(${nameOr ? `${nameOr} OR ` : ""}${alias}.vendor_name LIKE @q OR ${alias}.invoice_number LIKE @q
-        OR ${alias}.description LIKE @q OR ${alias}.nature LIKE @q OR c.name LIKE @q)`,
+        OR ${alias}.description LIKE @q OR ${alias}.nature LIKE @q OR c.name LIKE @q${voucherOr})`,
     );
     params.q = `%${filters.q.trim()}%`;
   }
   return { where, params };
+}
+
+function isBossLedgerKind(value: string | null | undefined): value is BossLedgerKind {
+  return value === "reimbursement" || value === "director_ca";
+}
+
+function normalizeBossLedgerKind(value?: string | null): BossLedgerKind {
+  return isBossLedgerKind(value) ? value : "reimbursement";
+}
+
+function presentBoss(row: BossClaim): BossClaim {
+  return {
+    ...presentPaid(row),
+    voucher_no: row.voucher_no == null ? null : Number(row.voucher_no),
+    ledger_kind: normalizeBossLedgerKind(row.ledger_kind),
+  };
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "SQLITE_CONSTRAINT_UNIQUE" || /UNIQUE constraint failed/i.test(message);
 }
 
 function presentPaid<T extends { paid_at: string | null }>(row: T): T {
@@ -145,11 +173,12 @@ function applyClaimAttachmentRename(
   id: number,
 ): void {
   const db = getDb();
+  const selectColumns =
+    table === "boss_claims"
+      ? `id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type, voucher_no`
+      : `id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type`;
   const row = db
-    .prepare(
-      `SELECT id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type
-       FROM ${table} WHERE id = ?`,
-    )
+    .prepare(`SELECT ${selectColumns} FROM ${table} WHERE id = ?`)
     .get(id) as
     | {
         id: number;
@@ -159,13 +188,15 @@ function applyClaimAttachmentRename(
         file_path: string | null;
         file_name: string | null;
         mime_type: string | null;
+        voucher_no?: number | null;
       }
     | undefined;
   if (!row?.file_path) return;
 
+  const voucherStem = table === "boss_claims" ? bossAttachmentStem(row.voucher_no) : null;
   const staged = stageAttachmentRename({
     entryId: row.id,
-    invoiceNumber: row.invoice_number,
+    invoiceNumber: voucherStem ?? row.invoice_number,
     documentDate: row.document_date,
     vendorName: row.vendor_name,
     filePath: row.file_path,
@@ -368,7 +399,13 @@ export function setEmployeeClaimDriveFileId(id: number, fileId: string): void {
 // —— Boss claims ——
 
 export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
-  const { where, params } = buildWhere("e", filters, ["boss_name", "counter_account_name"]);
+  const { where, params } = buildWhere("e", filters, ["boss_name", "counter_account_name"], {
+    includeVoucherNo: true,
+  });
+  if (filters.ledgerKind) {
+    where.push(`e.ledger_kind = @ledgerKind`);
+    params.ledgerKind = filters.ledgerKind;
+  }
   const sql = `
     SELECT ${BOSS_COLUMNS}
     FROM boss_claims e
@@ -376,7 +413,7 @@ export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ${orderSql("e", filters)}
   `;
-  return (getDb().prepare(sql).all(params) as BossClaim[]).map(presentPaid);
+  return (getDb().prepare(sql).all(params) as BossClaim[]).map(presentBoss);
 }
 
 export function getBossClaim(id: number): BossClaim | undefined {
@@ -388,7 +425,7 @@ export function getBossClaim(id: number): BossClaim | undefined {
        WHERE e.id = ?`,
     )
     .get(id) as BossClaim | undefined;
-  return row ? presentPaid(row) : undefined;
+  return row ? presentBoss(row) : undefined;
 }
 
 function resolveDirectorAccount(code?: string | null): {
@@ -396,7 +433,7 @@ function resolveDirectorAccount(code?: string | null): {
   counter_account_name: string | null;
 } {
   if (!code?.trim()) {
-    const def = DIRECTOR_COUNTER_ACCOUNTS[0];
+    const def = DEFAULT_BOSS_COUNTER_ACCOUNT;
     return { counter_account_code: def.code, counter_account_name: def.name };
   }
   const payment = resolvePayment({ source: "director", code });
@@ -409,41 +446,103 @@ function resolveDirectorAccount(code?: string | null): {
   };
 }
 
+function peekNextBossVoucherNo(db: ReturnType<typeof getDb>): number {
+  const row = db.prepare(`SELECT MAX(voucher_no) AS m FROM boss_claims`).get() as {
+    m: number | null;
+  };
+  return nextBossVoucherNo(row.m);
+}
+
+export function getBossClaimByVoucherNo(voucherNo: number): BossClaim | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT ${BOSS_COLUMNS}
+       FROM boss_claims e
+       JOIN companies c ON c.id = e.company_id
+       WHERE e.voucher_no = ?`,
+    )
+    .get(voucherNo) as BossClaim | undefined;
+  return row ? presentBoss(row) : undefined;
+}
+
 export function createBossClaim(
   input: CommonWrite & {
     boss_name: string;
     counter_account_code?: string | null;
     counter_account_name?: string | null;
+    voucher_no?: number | null;
+    ledger_kind?: BossLedgerKind | null;
+    /** When true, skip auto voucher allocation (leave null). Used for rare legacy rows. */
+    skip_voucher?: boolean;
   },
 ): BossClaim {
   const name = input.boss_name.trim();
   if (!name) throw new Error("請輸入老闆姓名。");
   const fields = commonFields(input);
-  const account =
+  const ledger_kind = normalizeBossLedgerKind(input.ledger_kind);
+  let account =
     input.counter_account_name != null && input.counter_account_code != null
       ? {
           counter_account_code: emptyToNull(input.counter_account_code),
           counter_account_name: emptyToNull(input.counter_account_name),
         }
       : resolveDirectorAccount(input.counter_account_code);
-  const result = getDb()
-    .prepare(
-      `INSERT INTO boss_claims (
+  if (ledger_kind === "director_ca" && input.counter_account_code == null && input.counter_account_name == null) {
+    account = {
+      counter_account_code: DEFAULT_BOSS_COUNTER_ACCOUNT.code,
+      counter_account_name: DEFAULT_BOSS_COUNTER_ACCOUNT.name,
+    };
+  }
+
+  const db = getDb();
+  const insertSql = `INSERT INTO boss_claims (
          boss_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
          description, nature, counter_account_code, counter_account_name, paid_at,
+         voucher_no, ledger_kind,
          file_path, file_name, mime_type, extraction_status, drive_file_id, legacy_entry_id
        ) VALUES (
          @boss_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
          @description, @nature, @counter_account_code, @counter_account_name, @paid_at,
+         @voucher_no, @ledger_kind,
          @file_path, @file_name, @mime_type, @extraction_status, @drive_file_id, @legacy_entry_id
-       )`,
-    )
-    .run({
-      ...fields,
-      boss_name: name,
-      ...account,
-    });
-  const id = Number(result.lastInsertRowid);
+       )`;
+
+  let id = 0;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      const run = db.transaction(() => {
+        let voucher_no: number | null;
+        if (input.skip_voucher) {
+          voucher_no = null;
+        } else if (input.voucher_no != null) {
+          const n = Number(input.voucher_no);
+          if (!Number.isInteger(n) || n <= 0) throw new Error("憑證號無效。");
+          voucher_no = n;
+        } else {
+          voucher_no = peekNextBossVoucherNo(db);
+        }
+        const result = db.prepare(insertSql).run({
+          ...fields,
+          boss_name: name,
+          ...account,
+          voucher_no,
+          ledger_kind,
+        });
+        return Number(result.lastInsertRowid);
+      });
+      id = run.immediate();
+      lastError = undefined;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (input.voucher_no != null || input.skip_voucher || !isUniqueConstraintError(error)) {
+        throw error;
+      }
+    }
+  }
+  if (lastError) throw lastError;
+  if (!id) throw new Error("無法建立老闆 claim。");
   if (fields.legacy_entry_id == null) applyClaimAttachmentRename("boss_claims", id);
   return getBossClaim(id)!;
 }
@@ -906,6 +1005,9 @@ export function migrateEntriesToClaims(options?: {
         extraction_status: (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
         drive_file_id: row.drive_file_id,
         legacy_entry_id: row.id,
+        // Keep migrated MVP rows without historical voucher numbers.
+        skip_voucher: true,
+        ledger_kind: "reimbursement",
       });
       bossInserted += 1;
     }
@@ -1037,6 +1139,8 @@ export function buildReport(input: {
       nature: item.nature,
       vendor_name: item.vendor_name,
       invoice_number: item.invoice_number,
+      voucher_no: item.voucher_no,
+      ledger_kind: item.ledger_kind,
     })),
     ...cheques.map((item) => ({
       kind: "cheque" as const,
