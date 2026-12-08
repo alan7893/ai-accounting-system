@@ -5,6 +5,7 @@ import { parseIsoDate } from "@/lib/claim-day";
 import { deleteEntry, getCompany, getEntry, listNatures, setReimbursementDate, updateEntry } from "@/lib/db";
 import { acceptSubmittedNature } from "@/lib/nature";
 import { resolvePayment } from "@/lib/payment";
+import { enqueueEntryBackup } from "@/lib/google-backup";
 import { deleteUpload } from "@/lib/storage";
 
 const entrySchema = z.object({
@@ -99,6 +100,7 @@ export async function PUT(request: Request, { params }: Params) {
     counter_account_code: payment.counter_account_code,
   });
   if (!entry) return jsonError("找不到此記錄。", 404);
+  enqueueEntryBackup(entry);
   return NextResponse.json({ entry });
 }
 
@@ -123,6 +125,7 @@ export async function PATCH(request: Request, { params }: Params) {
   if (!reimbursementDate.ok) return jsonError("已報銷日期須為 YYYY-MM-DD。");
   const entry = setReimbursementDate(id, reimbursementDate.value);
   if (!entry) return jsonError("找不到此記錄。", 404);
+  enqueueEntryBackup(entry);
   return NextResponse.json({ entry });
 }
 
