@@ -1,0 +1,183 @@
+import fs from "node:fs";
+import OpenAI from "openai";
+import { listCompanies, listNatures } from "@/lib/db";
+import { formatNature, resolveExtractedNature, type NatureChoice } from "@/lib/nature";
+import type { ExtractionResult } from "@/lib/types";
+
+type PromptCompany = {
+  id: number;
+  name: string;
+  br_number?: string | null;
+  tax_id?: string | null;
+};
+
+export function isExtractionConfigured(): boolean {
+  return Boolean(process.env.OPENAI_API_KEY?.trim());
+}
+
+export function getExtractionStatus(): {
+  available: boolean;
+  model: string | null;
+  reason?: string;
+} {
+  if (!isExtractionConfigured()) {
+    return {
+      available: false,
+      model: null,
+      reason: "未設定 OPENAI_API_KEY，自動辨識停用。可手動輸入後儲存。",
+    };
+  }
+  return {
+    available: true,
+    model: process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini",
+  };
+}
+
+export async function extractFromDocument(params: {
+  absolutePath: string;
+  mimeType: string;
+  fileName: string;
+}): Promise<ExtractionResult> {
+  if (!isExtractionConfigured()) {
+    throw new Error("自動辨識不可用：未設定 OPENAI_API_KEY。");
+  }
+
+  if (!params.mimeType.startsWith("image/")) {
+    throw new Error(
+      "此 MVP 的自動辨識目前支援圖片（JPEG／PNG／WebP／HEIC）。PDF 請手動輸入欄位；檔案仍可一併儲存。",
+    );
+  }
+
+  const companies = listCompanies();
+  const natures = listNatures().map((nature) => ({
+    account_code: nature.account_code,
+    label: nature.label,
+  }));
+  const buffer = fs.readFileSync(params.absolutePath);
+  const base64 = buffer.toString("base64");
+  const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
+  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const prompt = buildExtractionPrompt({
+    companies,
+    natures,
+    fileName: params.fileName,
+  });
+
+  const completion = await client.chat.completions.create({
+    model,
+    temperature: 0,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: prompt },
+          {
+            type: "image_url",
+            image_url: {
+              url: `data:${params.mimeType};base64,${base64}`,
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const text = completion.choices[0]?.message?.content || "{}";
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error("模型回傳無法解析為 JSON。");
+  }
+
+  return mapExtractionPayload(parsed, companies, natures);
+}
+
+export function buildExtractionPrompt(input: {
+  companies: PromptCompany[];
+  natures: Array<string | NatureChoice>;
+  fileName: string;
+}): string {
+  const companyList = input.companies
+    .map(
+      (company) =>
+        `- id=${company.id}; name=${company.name}; br=${company.br_number || ""}; tax=${company.tax_id || ""}`,
+    )
+    .join("\n");
+  const natureList = input.natures.length
+    ? input.natures.map((nature) => `- ${promptNature(nature)}`).join("\n")
+    : "(尚無性質。nature 必須為 null，不可自創名稱。)";
+
+  return `你是香港私人帳簿助手。請從收據／發票影像擷取欄位，並以 JSON 回傳（不要 markdown）。
+欄位：
+- company_name: 文件所屬公司名稱（買家／本公司），若無法判斷則 null
+- matched_company_id: 若能對應下列公司清單中的一間，填其 id，否則 null
+- amount: 應付／總金額數字（不含貨幣符號），無法判斷則 null
+- currency: 貨幣代碼，如 HKD、USD、CNY；無法判斷則 null
+- document_date: 文件上印的發票日期，格式 YYYY-MM-DD；無法判斷則 null。這不是拍照日期。
+- invoice_number: 發票／收據號碼；無法判斷則 null
+- vendor_name: 供應商／商戶名稱；無法判斷則 null
+- description: 簡短說明（商品或服務摘要）；無法判斷則 null
+- nature: 性質。只能填「已知性質清單」中的「科目編號 名稱」、科目編號，或名稱；沒有合理對應則 null。不可自創名稱或科目編號，也不可改寫成清單以外的字。
+- nature_suggestion: 若 nature 為 null，填一個簡短繁體中文分類建議，供使用者考慮加入清單；否則 null。這只是建議，不是性質。
+- raw_summary: 一兩句繁體中文摘要
+
+不要填寫報銷日（拍照日期）或報銷日期。
+
+已知公司清單：
+${companyList || "(尚無公司)"}
+
+已知性質清單（只能從中選擇）：
+${natureList}
+
+檔名：${input.fileName}
+只回傳 JSON 物件。`;
+}
+
+export function mapExtractionPayload(
+  parsed: Record<string, unknown>,
+  companies: Array<{ id: number }>,
+  natures: Array<string | NatureChoice>,
+): ExtractionResult {
+  const matchedId = toNullableNumber(parsed.matched_company_id);
+  const knownIds = new Set(companies.map((company) => company.id));
+  const nature = resolveExtractedNature({
+    rawNature: toNullableString(parsed.nature),
+    rawSuggestion: toNullableString(parsed.nature_suggestion),
+    allowed: natures,
+  });
+
+  return {
+    company_name: toNullableString(parsed.company_name),
+    amount: toNullableNumber(parsed.amount),
+    currency: toNullableString(parsed.currency)?.toUpperCase() || null,
+    document_date: toNullableString(parsed.document_date),
+    invoice_number: toNullableString(parsed.invoice_number),
+    vendor_name: toNullableString(parsed.vendor_name),
+    description: toNullableString(parsed.description),
+    nature: nature.nature,
+    nature_suggestion: nature.mismatch ? nature.suggestion : null,
+    nature_mismatch: nature.mismatch,
+    matched_company_id: matchedId !== null && knownIds.has(matchedId) ? matchedId : null,
+    raw_summary: toNullableString(parsed.raw_summary),
+  };
+}
+
+function promptNature(nature: string | NatureChoice): string {
+  if (typeof nature === "string") return nature;
+  return formatNature(nature);
+}
+
+function toNullableString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const s = String(value).trim();
+  return s.length ? s : null;
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n =
+    typeof value === "number" ? value : Number(String(value).replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
