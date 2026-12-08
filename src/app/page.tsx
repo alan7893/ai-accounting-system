@@ -1,18 +1,24 @@
-import { EntriesBrowser } from "@/components/EntriesBrowser";
-import { listCompanies, listEntries, listNatures } from "@/lib/db";
+import { ClaimsBrowser } from "@/components/ClaimsBrowser";
+import { listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
+import { listCompanies, listNatures } from "@/lib/db";
+import type { ClaimKind } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+function parseTab(value: string | undefined): ClaimKind {
+  if (value === "boss" || value === "cheque" || value === "employee") return value;
+  return "employee";
+}
 
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<{ source?: string | string[]; companyId?: string | string[] }>;
+  searchParams: Promise<{ tab?: string | string[]; companyId?: string | string[] }>;
 }) {
   const params = await searchParams;
-  const requested = Array.isArray(params.source) ? params.source[0] : params.source;
+  const requestedTab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
   const requestedCompany = Array.isArray(params.companyId) ? params.companyId[0] : params.companyId;
   const companies = listCompanies();
-  const entries = listEntries();
   const natures = listNatures();
   const initialCompanyId =
     requestedCompany && companies.some((company) => String(company.id) === requestedCompany)
@@ -21,11 +27,13 @@ export default async function HomePage({
 
   return (
     <main className="app-shell">
-      <EntriesBrowser
+      <ClaimsBrowser
         companies={companies}
-        initialEntries={entries}
+        initialEmployeeClaims={listEmployeeClaims()}
+        initialBossClaims={listBossClaims()}
+        initialCheques={listCheques()}
         natures={natures}
-        initialPaymentSource={requested === "director" ? "director" : "bank"}
+        initialTab={parseTab(requestedTab)}
         initialCompanyId={initialCompanyId}
       />
     </main>
