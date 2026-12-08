@@ -5,6 +5,8 @@ import { createBossClaim, listBossClaims } from "@/lib/claims-db";
 import { getCompany } from "@/lib/db";
 import {
   readFilterDate,
+  readHasWarrantyFlag,
+  readHasWarrantyParam,
   readNature,
   readOptionalDate,
   readPaidStatusParam,
@@ -68,6 +70,8 @@ export async function GET(request: Request) {
     }
     ledgerKind = ledgerParam;
   }
+  const hasWarranty = readHasWarrantyParam(url.searchParams.get("hasWarranty"));
+  if (!hasWarranty.ok) return jsonError(hasWarranty.error);
 
   const claims = listBossClaims({
     companyId: companyId ? Number(companyId) : undefined,
@@ -80,6 +84,7 @@ export async function GET(request: Request) {
     sort,
     order,
     ledgerKind,
+    hasWarranty: hasWarranty.value,
   });
   return NextResponse.json({ claims });
 }
@@ -129,6 +134,8 @@ export async function POST(request: Request) {
     ledger_kind === "director_ca"
       ? DEFAULT_BOSS_COUNTER_ACCOUNT.code
       : parsed.data.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code;
+  const hasFile = Boolean(uploaded.fileMeta?.relativePath);
+  const has_warranty = hasFile ? readHasWarrantyFlag(form.get("has_warranty")) : false;
 
   try {
     const claim = createBossClaim({
@@ -138,9 +145,11 @@ export async function POST(request: Request) {
       document_date: documentDate.value,
       paid_at: paidAt.value,
       nature: nature.nature,
+      has_warranty,
       file_path: uploaded.fileMeta?.relativePath ?? null,
       file_name: uploaded.fileMeta?.fileName ?? null,
       mime_type: uploaded.fileMeta?.mimeType ?? null,
+      extraction_status: hasFile ? parsed.data.extraction_status || "manual" : "manual",
     });
     enqueueLedgerBackup({ kind: "boss", record: claim });
     return NextResponse.json({ claim }, { status: 201 });

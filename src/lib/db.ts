@@ -201,9 +201,15 @@ function ensureClaimTables(db: Database.Database): void {
   `);
   ensureColumn(db, "boss_claims", "voucher_no", "voucher_no INTEGER");
   ensureColumn(db, "boss_claims", "ledger_kind", "ledger_kind TEXT NOT NULL DEFAULT 'reimbursement'");
+  ensureColumn(db, "employee_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "boss_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "cheques", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_voucher ON boss_claims(voucher_no);
     CREATE INDEX IF NOT EXISTS idx_boss_claims_ledger_kind ON boss_claims(ledger_kind);
+    CREATE INDEX IF NOT EXISTS idx_employee_claims_warranty ON employee_claims(has_warranty);
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_warranty ON boss_claims(has_warranty);
+    CREATE INDEX IF NOT EXISTS idx_cheques_warranty ON cheques(has_warranty);
   `);
 }
 

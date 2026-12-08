@@ -41,6 +41,7 @@ type Draft = {
   invoice_number: string;
   vendor_name: string;
   description: string;
+  has_warranty: boolean;
   employee_name?: string;
   claim_day?: string;
   boss_name?: string;
@@ -126,6 +127,7 @@ function draftFromRow(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque
     invoice_number: row.invoice_number || "",
     vendor_name: row.vendor_name || "",
     description: row.description || "",
+    has_warranty: Boolean(row.has_warranty),
   };
   if (tab === "employee") {
     const e = row as EmployeeClaim;
@@ -172,6 +174,7 @@ export function ClaimsBrowser({
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [paidStatus, setPaidStatus] = useState("");
+  const [hasWarranty, setHasWarranty] = useState("");
   const [sort, setSort] = useState("");
   const [q, setQ] = useState("");
   const [employeeClaims, setEmployeeClaims] = useState(initialEmployeeClaims);
@@ -224,6 +227,7 @@ export function ClaimsBrowser({
     Boolean(companyId) ||
     q.trim() !== "" ||
     paidStatus !== "" ||
+    hasWarranty !== "" ||
     dateFrom !== "" ||
     dateTo !== "" ||
     sort !== "";
@@ -244,6 +248,7 @@ export function ClaimsBrowser({
     setDateFrom("");
     setDateTo("");
     setPaidStatus("");
+    setHasWarranty("");
     setSort("");
     setQ("");
     setEmployeeClaims(initialEmployeeClaims);
@@ -269,6 +274,8 @@ export function ClaimsBrowser({
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
       if (paidStatus) params.set("paidStatus", paidStatus);
+      if (hasWarranty === "yes") params.set("hasWarranty", "1");
+      if (hasWarranty === "no") params.set("hasWarranty", "0");
       if (q.trim()) params.set("q", q.trim());
       if (sortValue === "paid_at:desc") {
         params.set("sort", "paid_at");
@@ -383,6 +390,7 @@ export function ClaimsBrowser({
         invoice_number: draft.invoice_number,
         vendor_name: draft.vendor_name,
         description: draft.description,
+        has_warranty: Boolean(draft.has_warranty),
       };
       if (tab === "employee") {
         body.employee_name = draft.employee_name;
@@ -505,7 +513,7 @@ export function ClaimsBrowser({
                 aria-label="關鍵字"
                 enterKeyHint="search"
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="姓名／商戶／發票號／憑證號／說明／性質"
+                placeholder="姓名／商戶／發票號／憑證號／說明／性質／保養"
               />
             </div>
             <button className="btn btn-primary" type="submit" disabled={loading}>
@@ -533,6 +541,19 @@ export function ClaimsBrowser({
                 <option value="">全部</option>
                 <option value="unpaid">未付</option>
                 <option value="paid">已付</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="filter-warranty">保養</label>
+              <select
+                id="filter-warranty"
+                value={hasWarranty}
+                onChange={(e) => setHasWarranty(e.target.value)}
+              >
+                <option value="">全部</option>
+                <option value="yes">有保養</option>
+                <option value="no">無保養</option>
               </select>
             </div>
 
@@ -665,6 +686,7 @@ export function ClaimsBrowser({
                       </>
                     ) : null}
                     <th scope="col">相片 / 檔案</th>
+                    <th scope="col">保養</th>
                     <th scope="col">已付日期</th>
                     <th scope="col">操作</th>
                   </tr>
@@ -725,6 +747,7 @@ export function ClaimsBrowser({
                             "—"
                           )}
                         </td>
+                        <td>{row.has_warranty ? "有保養" : "—"}</td>
                         <td className={paid === "paid" ? "claimed-date" : "unclaimed-date"}>
                           <div className="reimburse-cell">
                             <span className={`status-badge ${paid === "paid" ? "is-claimed" : "is-open"}`}>
@@ -982,6 +1005,21 @@ export function ClaimsBrowser({
                       value={draft.description}
                       onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                     />
+                  </div>
+                  <div className="field" style={{ gridColumn: "1 / -1" }}>
+                    <label
+                      htmlFor={`edit-warranty-${editingRow.id}`}
+                      style={{ display: "flex", gap: "0.55rem", alignItems: "center", cursor: "pointer" }}
+                    >
+                      <input
+                        id={`edit-warranty-${editingRow.id}`}
+                        type="checkbox"
+                        checked={Boolean(draft.has_warranty)}
+                        disabled={!editingRow.file_path}
+                        onChange={(e) => setDraft({ ...draft, has_warranty: e.target.checked })}
+                      />
+                      <span>有保養{!editingRow.file_path ? "（需有上傳檔案）" : ""}</span>
+                    </label>
                   </div>
                 </div>
                 <button className="btn btn-primary" type="submit" disabled={busyId === editingRow.id}>

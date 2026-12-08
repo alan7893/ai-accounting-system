@@ -60,6 +60,7 @@ export function ClaimComposer({
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [storedFile, setStoredFile] = useState<StoredFile | null>(null);
+  const [hasWarranty, setHasWarranty] = useState(false);
 
   const [companyId, setCompanyId] = useState(
     initialCompanyId && companies.some((company) => String(company.id) === initialCompanyId)
@@ -119,9 +120,12 @@ export function ClaimComposer({
     setStoredFile(null);
     setSummary(null);
     setNatureWarning(null);
+    setHasWarranty(false);
     setPreviewUrl(next && next.type.startsWith("image/") ? URL.createObjectURL(next) : null);
     if (next && mode === "employee") void loadClaimDay(next);
   }
+
+  const hasDocument = Boolean(file || storedFile);
 
   async function loadClaimDay(next: File) {
     const requestId = ++claimDayRequest.current;
@@ -283,6 +287,7 @@ export function ClaimComposer({
       } else if (file) {
         form.append("file", file);
       }
+      form.append("has_warranty", hasDocument && hasWarranty ? "1" : "0");
 
       const res = await fetch(API_PATH[mode], { method: "POST", body: form });
       const data = (await res.json()) as { error?: string };
@@ -347,10 +352,10 @@ export function ClaimComposer({
         }}
       >
         <p style={{ margin: 0, fontFamily: "var(--font-display), serif", fontSize: "1.2rem" }}>
-          拍照或上傳收據／發票
+          拍照或上傳收據／發票（可選）
         </p>
         <p style={{ margin: "0.45rem 0 0", color: "var(--muted)" }}>
-          支援手機相機、相簿與桌面拖放（JPEG／PNG／WebP／HEIC／PDF）
+          支援手機相機、相簿與桌面拖放（JPEG／PNG／WebP／HEIC／PDF）。沒有收據也可直接填金額儲存。
         </p>
         {file ? (
           <p style={{ margin: "0.8rem 0 0", color: "var(--brand-deep)" }}>
@@ -403,6 +408,21 @@ export function ClaimComposer({
           清除檔案
         </button>
       </div>
+
+      {hasDocument ? (
+        <label
+          htmlFor={`${idPrefix}-warranty`}
+          style={{ display: "flex", gap: "0.55rem", alignItems: "center", cursor: "pointer" }}
+        >
+          <input
+            id={`${idPrefix}-warranty`}
+            type="checkbox"
+            checked={hasWarranty}
+            onChange={(e) => setHasWarranty(e.target.checked)}
+          />
+          <span>有保養</span>
+        </label>
+      ) : null}
 
       {summary ? <div className="banner">{summary}</div> : null}
       {natureWarning ? (

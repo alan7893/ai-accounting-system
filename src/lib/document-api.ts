@@ -114,3 +114,17 @@ export function readPaidStatusParam(
   if (value !== "paid" && value !== "unpaid") return { ok: false, error: "已付狀態無效。" };
   return { ok: true, value };
 }
+
+export function readHasWarrantyParam(
+  value: string | null,
+): { ok: true; value?: boolean } | { ok: false; error: string } {
+  if (!value) return { ok: true, value: undefined };
+  if (value === "1" || value === "true" || value === "yes") return { ok: true, value: true };
+  if (value === "0" || value === "false" || value === "no") return { ok: true, value: false };
+  return { ok: false, error: "有保養篩選無效。" };
+}
+
+export function readHasWarrantyFlag(value: FormDataEntryValue | null | undefined): boolean {
+  const raw = String(value ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
