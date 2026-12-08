@@ -1,7 +1,7 @@
 /**
  * One-shot Google Drive + Sheets backfill.
  * Does not run on server boot. Run once after deploy, with the live DATA_DIR
- * and the Google service-account env vars set:
+ * and Google OAuth env vars set (service account is only a fallback):
  *
  *   npm run backup:drive
  *
