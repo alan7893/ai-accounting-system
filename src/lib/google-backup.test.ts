@@ -121,14 +121,175 @@ test("valuesForHeaders keeps columns outside the backup mapping", () => {
   assert.match(missing.reason, /單據ID/);
 });
 
-test("describeGoogleBackupConfig skips when no service account is configured", () => {
+test("describeGoogleBackupConfig skips when no credentials are configured", () => {
   const result = describeGoogleBackupConfig({});
   assert.equal(result.configured, false);
   if (result.configured) return;
+  assert.match(result.reason, /GOOGLE_OAUTH_CLIENT_ID/);
+  assert.match(result.reason, /GOOGLE_OAUTH_CLIENT_SECRET/);
+  assert.match(result.reason, /GOOGLE_OAUTH_REFRESH_TOKEN/);
+  assert.match(result.reason, /GOOGLE_OAUTH_TOKEN_FILE/);
   assert.match(result.reason, /GOOGLE_SERVICE_ACCOUNT_JSON/);
   assert.match(result.reason, /GOOGLE_SERVICE_ACCOUNT_FILE/);
   assert.match(result.reason, /GOOGLE_APPLICATION_CREDENTIALS/);
   assert.match(result.reason, /skipped/i);
+});
+
+test("describeGoogleBackupConfig prefers OAuth env over a service account", () => {
+  const result = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_CLIENT_ID: " env-client ",
+    GOOGLE_OAUTH_CLIENT_SECRET: " env-secret ",
+    GOOGLE_OAUTH_REFRESH_TOKEN: " env-refresh ",
+    GOOGLE_OAUTH_TOKEN_FILE: path.join(os.tmpdir(), "missing-oauth-token.json"),
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: "sa-should-not-win@example.com",
+      private_key: "test-only",
+    }),
+    GOOGLE_DRIVE_FOLDER_ID: " folder-from-env ",
+    GOOGLE_SHEETS_BACKUP_ID: " sheet-from-env ",
+    GOOGLE_SHEETS_TAB: " 備份 ",
+  });
+
+  assert.equal(result.configured, true);
+  if (!result.configured) return;
+  assert.equal(result.mode, "oauth");
+  if (result.mode !== "oauth") return;
+  assert.equal(result.oauth.client_id, "env-client");
+  assert.equal(result.oauth.client_secret, "env-secret");
+  assert.equal(result.oauth.refresh_token, "env-refresh");
+  assert.equal(result.oauth.access_token, undefined);
+  assert.equal(result.folderId, "folder-from-env");
+  assert.equal(result.spreadsheetId, "sheet-from-env");
+  assert.equal(result.sheetTab, "備份");
+  assert.equal(JSON.stringify(result).includes("sa-should-not-win"), false);
+});
+
+test("describeGoogleBackupConfig reads an OAuth token file and lets env fields override it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goauth-"));
+  const file = path.join(dir, "tokens.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      client_id: "file-client",
+      client_secret: "file-secret",
+      refresh_token: "file-refresh",
+      access_token: "file-access",
+      expiry: "2026-12-08T03:00:00.000Z",
+    }),
+  );
+
+  const fromFile = describeGoogleBackupConfig({ GOOGLE_OAUTH_TOKEN_FILE: file });
+  assert.equal(fromFile.configured, true);
+  if (!fromFile.configured || fromFile.mode !== "oauth") return;
+  assert.equal(fromFile.oauth.client_id, "file-client");
+  assert.equal(fromFile.oauth.client_secret, "file-secret");
+  assert.equal(fromFile.oauth.refresh_token, "file-refresh");
+  assert.equal(fromFile.oauth.access_token, "file-access");
+  assert.equal(fromFile.oauth.expiry_date, Date.parse("2026-12-08T03:00:00.000Z"));
+  assert.equal(fromFile.folderId, "19huwvs5NaNCGRVrPbgCVvUde59V93snt");
+  assert.equal(fromFile.spreadsheetId, "1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ");
+
+  const numeric = path.join(dir, "numeric.json");
+  fs.writeFileSync(
+    numeric,
+    JSON.stringify({
+      client_id: "num-client",
+      client_secret: "num-secret",
+      refresh_token: "num-refresh",
+      expiry_date: 1733616000000,
+    }),
+  );
+  const fromNumeric = describeGoogleBackupConfig({ GOOGLE_OAUTH_TOKEN_FILE: numeric });
+  assert.equal(fromNumeric.configured, true);
+  if (!fromNumeric.configured || fromNumeric.mode !== "oauth") return;
+  assert.equal(fromNumeric.oauth.expiry_date, 1733616000000);
+  assert.equal(fromNumeric.oauth.access_token, undefined);
+
+  const overridden = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_TOKEN_FILE: file,
+    GOOGLE_OAUTH_CLIENT_ID: "override-client",
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: "sa-should-not-win@example.com",
+      private_key: "test-only",
+    }),
+  });
+  assert.equal(overridden.configured, true);
+  if (!overridden.configured || overridden.mode !== "oauth") return;
+  assert.equal(overridden.oauth.client_id, "override-client");
+  assert.equal(overridden.oauth.client_secret, "file-secret");
+  assert.equal(overridden.oauth.refresh_token, "file-refresh");
+  assert.equal(overridden.oauth.access_token, "file-access");
+});
+
+test("describeGoogleBackupConfig does not fall back to a service account when OAuth is incomplete", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goauth-bad-"));
+  const secret = "do-not-echo-oauth-secret";
+  const serviceAccount = JSON.stringify({
+    client_email: "fallback@example.com",
+    private_key: "test-only",
+  });
+
+  const partial = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_CLIENT_ID: "only-id",
+    GOOGLE_OAUTH_CLIENT_SECRET: ` ${secret} `,
+    GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+  });
+  assert.equal(partial.configured, false);
+  if (!partial.configured) {
+    assert.match(partial.reason, /GOOGLE_OAUTH_REFRESH_TOKEN|refresh_token/);
+    assert.equal(partial.reason.includes(secret), false);
+    assert.equal(partial.reason.includes("only-id"), false);
+    assert.equal(partial.reason.includes("fallback@example.com"), false);
+  }
+
+  const missingFile = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_TOKEN_FILE: path.join(dir, "missing.json"),
+    GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+  });
+  assert.equal(missingFile.configured, false);
+  if (!missingFile.configured) {
+    assert.match(missingFile.reason, /could not read/i);
+    assert.equal(missingFile.reason.includes("fallback@example.com"), false);
+  }
+
+  const invalidFile = path.join(dir, "bad.json");
+  fs.writeFileSync(invalidFile, `{ not json ${secret}`);
+  const invalid = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_TOKEN_FILE: invalidFile,
+    GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+  });
+  assert.equal(invalid.configured, false);
+  if (!invalid.configured) {
+    assert.match(invalid.reason, /not valid JSON/i);
+    assert.equal(invalid.reason.includes(secret), false);
+    assert.equal(invalid.reason.includes("{"), false);
+  }
+
+  const incompleteFile = path.join(dir, "incomplete.json");
+  fs.writeFileSync(
+    incompleteFile,
+    JSON.stringify({ client_id: "file-client", client_secret: secret }),
+  );
+  const incomplete = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_TOKEN_FILE: incompleteFile,
+    GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+  });
+  assert.equal(incomplete.configured, false);
+  if (!incomplete.configured) {
+    assert.match(incomplete.reason, /refresh_token/);
+    assert.equal(incomplete.reason.includes(secret), false);
+  }
+
+  const blankOAuthStillUsesServiceAccount = describeGoogleBackupConfig({
+    GOOGLE_OAUTH_CLIENT_ID: " ",
+    GOOGLE_OAUTH_CLIENT_SECRET: "",
+    GOOGLE_OAUTH_REFRESH_TOKEN: "  ",
+    GOOGLE_OAUTH_TOKEN_FILE: " ",
+    GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+  });
+  assert.equal(blankOAuthStillUsesServiceAccount.configured, true);
+  if (!blankOAuthStillUsesServiceAccount.configured) return;
+  assert.equal(blankOAuthStillUsesServiceAccount.mode, "service_account");
 });
 
 test("describeGoogleBackupConfig skips invalid JSON without echoing the value", () => {
@@ -162,6 +323,8 @@ test("describeGoogleBackupConfig uses the fixed folder and spreadsheet ids by de
   });
   assert.equal(result.configured, true);
   if (!result.configured) return;
+  assert.equal(result.mode, "service_account");
+  if (result.mode !== "service_account") return;
   assert.equal(result.folderId, "19huwvs5NaNCGRVrPbgCVvUde59V93snt");
   assert.equal(result.spreadsheetId, "1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ");
   assert.equal(result.sheetTab, null);
@@ -278,9 +441,11 @@ test("describeGoogleBackupConfig reads a service account file and keeps blank id
 
   const fromFile = describeGoogleBackupConfig({ GOOGLE_SERVICE_ACCOUNT_FILE: file });
   assert.equal(fromFile.configured, true);
-  if (fromFile.configured) {
+  if (fromFile.configured && fromFile.mode === "service_account") {
     assert.equal(fromFile.credentials.client_email, "file-test@example.com");
     assert.equal(fromFile.folderId, "19huwvs5NaNCGRVrPbgCVvUde59V93snt");
+  } else {
+    assert.fail("expected a service account config");
   }
 
   const fromDefaultPath = describeGoogleBackupConfig({ GOOGLE_APPLICATION_CREDENTIALS: file });
@@ -294,7 +459,11 @@ test("describeGoogleBackupConfig reads a service account file and keeps blank id
     GOOGLE_SERVICE_ACCOUNT_FILE: path.join(dir, "missing.json"),
   });
   assert.equal(jsonWins.configured, true);
-  if (jsonWins.configured) assert.equal(jsonWins.credentials.client_email, "json-test@example.com");
+  if (jsonWins.configured && jsonWins.mode === "service_account") {
+    assert.equal(jsonWins.credentials.client_email, "json-test@example.com");
+  } else {
+    assert.fail("expected a service account config");
+  }
 
   const missing = describeGoogleBackupConfig({
     GOOGLE_SERVICE_ACCOUNT_FILE: path.join(dir, "missing.json"),
@@ -508,6 +677,153 @@ test("enqueueEntryBackup returns before the upload finishes and keeps one entry 
   assert.deepEqual(order, ["start-1", "start-other", "end-1", "start-2"]);
 });
 
+test("googleAuth builds Drive and Sheets ports from a mocked OAuth2 client", async () => {
+  const mod = await import("./google-backup");
+  assert.equal(typeof mod.googleAuth, "function");
+  assert.equal(typeof mod.createDrivePort, "function");
+  assert.equal(typeof mod.createSheetsPort, "function");
+
+  const constructed: { clientId?: string; clientSecret?: string; credentials?: unknown }[] = [];
+  const used: unknown[] = [];
+  class OAuth2 {
+    options?: { clientId?: string; clientSecret?: string };
+    constructor(options?: { clientId?: string; clientSecret?: string }) {
+      this.options = options;
+    }
+    setCredentials(credentials: unknown) {
+      constructed.push({
+        clientId: this.options?.clientId,
+        clientSecret: this.options?.clientSecret,
+        credentials,
+      });
+    }
+  }
+  class GoogleAuth {
+    constructor() {
+      throw new Error("service account auth should not run for OAuth config");
+    }
+  }
+  const google = {
+    auth: { OAuth2, GoogleAuth },
+    drive(options: { version: string; auth: unknown }) {
+      assert.equal(options.version, "v3");
+      used.push(options.auth);
+      return { files: {} };
+    },
+    sheets(options: { version: string; auth: unknown }) {
+      assert.equal(options.version, "v4");
+      used.push(options.auth);
+      return { spreadsheets: {} };
+    },
+  };
+
+  const config = oauthConfigured();
+  const auth = mod.googleAuth(config, google as never);
+  const drive = await mod.createDrivePort(config, google as never);
+  const sheets = await mod.createSheetsPort(config, google as never);
+  assert.ok(auth instanceof OAuth2);
+  assert.equal(typeof drive.create, "function");
+  assert.equal(typeof drive.update, "function");
+  assert.equal(typeof drive.findByEntryId, "function");
+  assert.equal(typeof sheets.load, "function");
+  assert.equal(typeof sheets.writeRow, "function");
+  assert.equal(typeof sheets.appendRow, "function");
+  assert.deepEqual(constructed[0], {
+    clientId: "client-id",
+    clientSecret: "client-secret",
+    credentials: {
+      refresh_token: "refresh-token",
+      access_token: "access-token",
+      expiry_date: 1733616000000,
+    },
+  });
+  assert.equal(constructed.length, 3);
+  assert.equal(used.length, 2);
+  assert.ok(used[0] instanceof OAuth2);
+  assert.ok(used[1] instanceof OAuth2);
+});
+
+test("googleAuth still builds a service-account GoogleAuth client", async () => {
+  const mod = await import("./google-backup");
+  const seen: unknown[] = [];
+  class GoogleAuth {
+    constructor(options: unknown) {
+      seen.push(options);
+    }
+  }
+  class OAuth2 {
+    constructor() {
+      throw new Error("OAuth2 should not run for a service account");
+    }
+  }
+  const google = {
+    auth: { OAuth2, GoogleAuth },
+    drive(options: { version: string; auth: unknown }) {
+      assert.equal(options.version, "v3");
+      assert.ok(options.auth instanceof GoogleAuth);
+      return { files: {} };
+    },
+    sheets() {
+      return { spreadsheets: {} };
+    },
+  };
+
+  const config = configured();
+  const auth = mod.googleAuth(config, google as never);
+  const drive = await mod.createDrivePort(config, google as never);
+  assert.ok(auth instanceof GoogleAuth);
+  assert.equal(typeof drive.update, "function");
+  assert.deepEqual(seen[0], {
+    credentials: {
+      client_email: "backup-test@example.com",
+      private_key: "test-only",
+    },
+    scopes: [
+      "https://www.googleapis.com/auth/drive",
+      "https://www.googleapis.com/auth/spreadsheets",
+    ],
+  });
+});
+
+test("googleAuth stores a refresh token on the real OAuth2 client", async () => {
+  const mod = await import("./google-backup");
+  const { google } = await import("googleapis");
+  const config = oauthConfigured();
+  const auth = mod.googleAuth(config, google);
+  assert.ok(auth instanceof google.auth.OAuth2);
+  assert.equal(auth.credentials.refresh_token, "refresh-token");
+  assert.equal(auth.credentials.access_token, "access-token");
+  assert.equal(auth.credentials.expiry_date, 1733616000000);
+  const drive = await mod.createDrivePort(config, google);
+  const sheets = await mod.createSheetsPort(config, google);
+  assert.equal(typeof drive.create, "function");
+  assert.equal(typeof sheets.appendRow, "function");
+});
+
+test("syncEntryBackup redacts OAuth secrets in failure logs", async () => {
+  const logs: string[] = [];
+  const result = await syncEntryBackup(
+    entry({ file_path: null, file_name: null, mime_type: null }),
+    {
+      config: oauthConfigured(),
+      sheets: {
+        async load() {
+          throw new Error("bad refresh_token=1//secret-value client_secret=shh-secret");
+        },
+        async writeRow() {},
+        async appendRow() {},
+      },
+      log: (message) => logs.push(message),
+    },
+  );
+
+  assert.equal(result.status, "failed");
+  const text = `${result.reason ?? ""}\n${logs.join("\n")}`;
+  assert.equal(text.includes("secret-value"), false);
+  assert.equal(text.includes("shh-secret"), false);
+  assert.match(text, /failed/i);
+});
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -515,12 +831,30 @@ function delay(ms: number): Promise<void> {
 function configured() {
   return {
     configured: true as const,
+    mode: "service_account" as const,
     folderId: "19huwvs5NaNCGRVrPbgCVvUde59V93snt",
     spreadsheetId: "1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ",
     sheetTab: "單據備份",
     credentials: {
       client_email: "backup-test@example.com",
       private_key: "test-only",
+    },
+  };
+}
+
+function oauthConfigured() {
+  return {
+    configured: true as const,
+    mode: "oauth" as const,
+    folderId: "19huwvs5NaNCGRVrPbgCVvUde59V93snt",
+    spreadsheetId: "1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ",
+    sheetTab: "單據備份",
+    oauth: {
+      client_id: "client-id",
+      client_secret: "client-secret",
+      refresh_token: "refresh-token",
+      access_token: "access-token",
+      expiry_date: 1733616000000,
     },
   };
 }

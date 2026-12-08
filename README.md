@@ -55,17 +55,21 @@ cp .env.example .env.local
 | `OPENAI_API_KEY` | 否 | 有則啟用圖片自動辨識；沒有則僅手動輸入 |
 | `OPENAI_VISION_MODEL` | 否 | 預設 `gpt-4o-mini` |
 | `DATA_DIR` | 否 | 資料目錄，預設 `./data` |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | 否 | 服務帳戶 JSON 全文。沒有憑證時只存本機，並在伺服器日誌記下略過原因 |
+| `GOOGLE_OAUTH_CLIENT_ID` | 否 | 使用者 OAuth 用戶端 ID。三者齊全時備份進個人雲端硬碟 |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | 否 | OAuth 用戶端密鑰。只放伺服器環境變數 |
+| `GOOGLE_OAUTH_REFRESH_TOKEN` | 否 | 使用者 refresh token。由 `npm run google:oauth-setup` 印出，不在開機時執行 |
+| `GOOGLE_OAUTH_TOKEN_FILE` | 否 | 也可改放 JSON（`client_id`、`client_secret`、`refresh_token`，可含 `access_token`、`expiry`） |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | 否 | 只有沒設 OAuth 時才用。沒有任何憑證時只存本機 |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | 否 | 服務帳戶 JSON 檔路徑。也可改用 `GOOGLE_APPLICATION_CREDENTIALS` |
 | `GOOGLE_DRIVE_FOLDER_ID` | 否 | Drive 資料夾，預設 `19huwvs5NaNCGRVrPbgCVvUde59V93snt`（inv.greednews.com） |
 | `GOOGLE_SHEETS_BACKUP_ID` | 否 | 試算表，預設 `1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ`（單據備份） |
 | `GOOGLE_SHEETS_TAB` | 否 | 工作表名稱。不設就用第一個分頁。第 1 列須已是欄位名稱 |
 
-**切勿**把真實密碼、API key、服務帳戶 JSON 或財務文件 commit 進 git。`.env*` 與 `data/` 已在 `.gitignore`。
+**切勿**把真實密碼、API key、OAuth 密鑰、refresh token、服務帳戶 JSON 或財務文件 commit 進 git。`.env*` 與 `data/` 已在 `.gitignore`。
 
-憑證設好之後，把上面的 Drive 資料夾和試算表以**編輯者**分享給服務帳戶 JSON 裡的 `client_email`。Google Cloud 專案要啟用 Drive API 與 Sheets API。程式使用的範圍是 `https://www.googleapis.com/auth/drive` 和 `https://www.googleapis.com/auth/spreadsheets`。資料夾是別人分享給服務帳戶的，`drive.file` 不夠。
+個人「我的雲端硬碟」用使用者 OAuth。在有瀏覽器的機器執行 `npm run google:oauth-setup`，把印出的 refresh token 放到 VPS。OAuth 與服務帳戶同時設定時，用 OAuth。範圍仍是 `https://www.googleapis.com/auth/drive` 和 `https://www.googleapis.com/auth/spreadsheets`（`drive.file` 不夠）。Google Cloud 專案要啟用 Drive API 與 Sheets API。
 
-服務帳戶在個人雲端硬碟沒有容量。若上傳回報 storage quota，把資料夾放在共用雲端硬碟，並讓服務帳戶成為該硬碟的內容管理者。本機儲存不會因為這次失敗而回滾。
+服務帳戶只在沒有 OAuth 時作為後備。那時要把資料夾和試算表以**編輯者**分享給服務帳戶的 `client_email`。服務帳戶在個人雲端硬碟沒有容量，上傳會回報 storage quota；這種資料夾要用使用者 OAuth。本機儲存不會因為備份失敗而回滾。
 
 ### 3. 本機執行
 
@@ -184,14 +188,22 @@ curl -b /tmp/invoice.jar 'http://localhost:3000/api/entries?companyId=1&amountMi
 
 ## Google Drive 與試算表備份（可選）
 
-新增或更新單據（含改附件檔名、改已報銷日期）時，若已設定服務帳戶，會在本機儲存成功之後：
+新增或更新單據（含改附件檔名、改已報銷日期）時，若已設定使用者 OAuth（或未設 OAuth 時的服務帳戶），會在本機儲存成功之後：
 
 1. 把附件上傳到固定 Drive 資料夾。檔名用本機最終的 `file_name`（發票號碼；沒有就用日期、商戶和單據 ID；撞名再加 `-單據ID`）。之後本機改名，會更新同一個 Drive 檔的名稱和內容，並改寫試算表的相片連結。
 2. 以「單據ID」更新或新增試算表一列。相片連結用 Drive 的 `webViewLink`，沒有再用 `webContentLink`。更新時間是香港時間 ISO（`+08:00`）。支付寫成「銀行支付」或「董事墊支」。沒有的欄位留空。
 
 沒有憑證、或 Google 呼叫失敗時，畫面上的儲存仍然成功。備份在回應送出後於背景執行，同一筆單據會排隊，不會把儲存請求卡住。伺服器只記錄略過或失敗原因，不會把金鑰寫進日誌。刪除單據不會刪掉 Drive 檔或試算表列。
 
-已存在的附件不會在開機時上傳。部署並設好環境變數後，在正式的 `DATA_DIR` 上執行一次：
+已存在的附件不會在開機時上傳。第一次取得 refresh token（不會在伺服器開機時執行）：
+
+```bash
+npm run google:oauth-setup
+```
+
+預設重新導向 `http://localhost:42813/oauth2callback`。桌面應用程式的 OAuth 用戶端通常已允許 loopback；否則把印出的網址加進已授權的重新導向 URI。`--oob` 改用 `urn:ietf:wg:oauth:2.0:oob`。`--out token.json` 寫出憑證檔，再設 `GOOGLE_OAUTH_TOKEN_FILE`。
+
+部署並設好環境變數後，在正式的 `DATA_DIR` 上執行一次：
 
 ```bash
 npm run backup:drive

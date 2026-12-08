@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test": "node --import tsx --test src/lib/*.test.ts",
     "test:smoke": "tsx scripts/smoke.ts",
-    "backup:drive": "tsx scripts/backup-drive.ts"
+    "backup:drive": "tsx scripts/backup-drive.ts",
+    "google:oauth-setup": "tsx scripts/google-oauth-setup.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",

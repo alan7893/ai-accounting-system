@@ -3,6 +3,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { formatHongKongTimestamp } from "@/lib/claim-day";
 import { getEntryDriveFileId, setEntryDriveFileId } from "@/lib/db";
+import { GOOGLE_BACKUP_SCOPES, redactGoogleSecrets } from "@/lib/google-oauth";
 import { PAYMENT_SOURCE_LABELS } from "@/lib/payment";
 import { resolveUploadPath } from "@/lib/storage";
 import type { Entry } from "@/lib/types";
@@ -10,15 +11,21 @@ import type { Entry } from "@/lib/types";
 /**
  * Optional Drive upload + Sheets row backup.
  *
- * Server env only (do not commit secrets):
- * - GOOGLE_SERVICE_ACCOUNT_JSON: full service-account JSON string, or
- * - GOOGLE_SERVICE_ACCOUNT_FILE / GOOGLE_APPLICATION_CREDENTIALS: path to that JSON
+ * Server env only (do not commit secrets). User OAuth wins when it is set,
+ * because a service account has no storage quota in personal My Drive:
+ * - GOOGLE_OAUTH_CLIENT_ID
+ * - GOOGLE_OAUTH_CLIENT_SECRET
+ * - GOOGLE_OAUTH_REFRESH_TOKEN
+ * - GOOGLE_OAUTH_TOKEN_FILE: JSON with client_id, client_secret, refresh_token
+ *   (optional access_token and expiry / expiry_date). Env values override the file.
+ * Service account is used only when OAuth is not configured:
+ * - GOOGLE_SERVICE_ACCOUNT_JSON, or
+ * - GOOGLE_SERVICE_ACCOUNT_FILE / GOOGLE_APPLICATION_CREDENTIALS
  * - GOOGLE_DRIVE_FOLDER_ID: default 19huwvs5NaNCGRVrPbgCVvUde59V93snt
  * - GOOGLE_SHEETS_BACKUP_ID: default 1R1VXKUEcX4MXNL5ZXAMg2SwU1Lpdj-X0LPk2oa0WlLQ
  * - GOOGLE_SHEETS_TAB: tab title; when unset, the first tab is used
  *
- * Share the folder and spreadsheet with the service account email as Editor.
- * Scopes: Drive (a shared folder needs `drive`, not `drive.file`) and Spreadsheets.
+ * Scopes: full Drive (`drive`, not `drive.file`) and Spreadsheets.
  * Missing credentials skip the backup and leave the local save unchanged.
  */
 
@@ -45,23 +52,38 @@ export const SHEET_HEADERS = [
 
 export type SheetHeader = (typeof SHEET_HEADERS)[number];
 
-const GOOGLE_SCOPES = [
-  "https://www.googleapis.com/auth/drive",
-  "https://www.googleapis.com/auth/spreadsheets",
-];
-
 const SKIP_CREDENTIALS =
-  "Google backup skipped: service account credentials are not set. Set GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_SERVICE_ACCOUNT_FILE, or GOOGLE_APPLICATION_CREDENTIALS.";
+  "Google backup skipped: credentials are not set. Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REFRESH_TOKEN, or GOOGLE_OAUTH_TOKEN_FILE. Service account fallback: GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_SERVICE_ACCOUNT_FILE, or GOOGLE_APPLICATION_CREDENTIALS.";
+
+const OAUTH_INCOMPLETE =
+  "Google backup skipped: OAuth credentials are incomplete. Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REFRESH_TOKEN, or provide client_id, client_secret, and refresh_token in GOOGLE_OAUTH_TOKEN_FILE.";
 
 export type ServiceAccountKey = {
   client_email: string;
   private_key: string;
 } & Record<string, unknown>;
 
+export type OAuthUserCredentials = {
+  client_id: string;
+  client_secret: string;
+  refresh_token: string;
+  access_token?: string;
+  expiry_date?: number;
+};
+
 export type BackupConfig =
   | { configured: false; reason: string }
   | {
       configured: true;
+      mode: "oauth";
+      folderId: string;
+      spreadsheetId: string;
+      sheetTab: string | null;
+      oauth: OAuthUserCredentials;
+    }
+  | {
+      configured: true;
+      mode: "service_account";
       folderId: string;
       spreadsheetId: string;
       sheetTab: string | null;
@@ -127,15 +149,19 @@ type SyncDeps = {
 };
 
 export function describeGoogleBackupConfig(env: EnvLike): BackupConfig {
-  const credentials = readCredentials(env);
-  if (!credentials.ok) return { configured: false, reason: credentials.reason };
-  return {
-    configured: true,
+  const resources = {
     folderId: readOptionalId(env.GOOGLE_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_ID),
     spreadsheetId: readOptionalId(env.GOOGLE_SHEETS_BACKUP_ID, DEFAULT_SHEETS_BACKUP_ID),
     sheetTab: env.GOOGLE_SHEETS_TAB?.trim() || null,
-    credentials: credentials.credentials,
   };
+  const oauth = readOAuth(env);
+  if (oauth.status === "ok") {
+    return { configured: true, mode: "oauth", ...resources, oauth: oauth.oauth };
+  }
+  if (oauth.status === "error") return { configured: false, reason: oauth.reason };
+  const credentials = readCredentials(env);
+  if (!credentials.ok) return { configured: false, reason: credentials.reason };
+  return { configured: true, mode: "service_account", ...resources, credentials: credentials.credentials };
 }
 
 export function entryToSheetCells(
@@ -254,6 +280,100 @@ export function isMissingDriveFile(error: unknown): boolean {
   return record.code === 404 || record.code === "404" || record.status === 404 || record.response?.status === 404;
 }
 
+type OAuthRead =
+  | { status: "ok"; oauth: OAuthUserCredentials }
+  | { status: "absent" }
+  | { status: "error"; reason: string };
+
+function readOAuth(env: EnvLike): OAuthRead {
+  const clientId = env.GOOGLE_OAUTH_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ?? "";
+  const refreshToken = env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim() ?? "";
+  const filePath = env.GOOGLE_OAUTH_TOKEN_FILE?.trim() ?? "";
+  if (clientId && clientSecret && refreshToken) {
+    return {
+      status: "ok",
+      oauth: {
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+      },
+    };
+  }
+  if (!filePath && !clientId && !clientSecret && !refreshToken) return { status: "absent" };
+
+  let fromFile: Partial<OAuthUserCredentials> = {};
+  if (filePath) {
+    const parsed = readOAuthFile(filePath);
+    if (parsed.status !== "ok") return parsed;
+    fromFile = parsed.fields;
+  }
+  const merged: OAuthUserCredentials = {
+    client_id: clientId || fromFile.client_id || "",
+    client_secret: clientSecret || fromFile.client_secret || "",
+    refresh_token: refreshToken || fromFile.refresh_token || "",
+  };
+  if (fromFile.access_token) merged.access_token = fromFile.access_token;
+  if (fromFile.expiry_date != null) merged.expiry_date = fromFile.expiry_date;
+  if (!merged.client_id || !merged.client_secret || !merged.refresh_token) {
+    return { status: "error", reason: OAUTH_INCOMPLETE };
+  }
+  return { status: "ok", oauth: merged };
+}
+
+function readOAuthFile(
+  filePath: string,
+): { status: "ok"; fields: Partial<OAuthUserCredentials> } | { status: "error"; reason: string } {
+  let text: string;
+  try {
+    // The path comes from env and may sit outside this project. Ignore it so
+    // Turbopack does not trace the whole repository while bundling the route.
+    text = fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8");
+  } catch {
+    return { status: "error", reason: "Google backup skipped: could not read the OAuth token file." };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    return { status: "error", reason: "Google backup skipped: OAuth token file is not valid JSON." };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { status: "error", reason: OAUTH_INCOMPLETE };
+  }
+  const record = parsed as Record<string, unknown>;
+  const fields: Partial<OAuthUserCredentials> = {};
+  const fileClientId = readNonEmptyString(record.client_id);
+  const fileClientSecret = readNonEmptyString(record.client_secret);
+  const fileRefreshToken = readNonEmptyString(record.refresh_token);
+  const fileAccessToken = readNonEmptyString(record.access_token);
+  if (fileClientId) fields.client_id = fileClientId;
+  if (fileClientSecret) fields.client_secret = fileClientSecret;
+  if (fileRefreshToken) fields.refresh_token = fileRefreshToken;
+  if (fileAccessToken) fields.access_token = fileAccessToken;
+  const expiry = readExpiry(record);
+  if (expiry != null) fields.expiry_date = expiry;
+  return { status: "ok", fields };
+}
+
+function readNonEmptyString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function readExpiry(record: Record<string, unknown>): number | undefined {
+  const raw = record.expiry_date !== undefined ? record.expiry_date : record.expiry;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const asNumber = Number(trimmed);
+    if (Number.isFinite(asNumber)) return asNumber;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 function readCredentials(
   env: EnvLike,
 ): { ok: true; credentials: ServiceAccountKey } | { ok: false; reason: string } {
@@ -337,8 +457,7 @@ function defaultLog(message: string): void {
 
 function safeErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "unknown error";
-  if (/private_key|BEGIN PRIVATE|BEGIN RSA/i.test(message)) return "Google API request failed.";
-  return message.replace(/\s+/g, " ").slice(0, 300);
+  return redactGoogleSecrets(message).replace(/\s+/g, " ").slice(0, 300);
 }
 
 function readStoredAttachment(entry: Entry): LocalAttachment | null {
@@ -417,17 +536,34 @@ async function loadGoogle(): Promise<GoogleApis["google"]> {
   }
 }
 
-async function googleAuth(config: Extract<BackupConfig, { configured: true }>) {
-  const google = await loadGoogle();
+export function googleAuth(
+  config: Extract<BackupConfig, { configured: true }>,
+  google: GoogleApis["google"],
+) {
+  if (config.mode === "oauth") {
+    const client = new google.auth.OAuth2({
+      clientId: config.oauth.client_id,
+      clientSecret: config.oauth.client_secret,
+    });
+    client.setCredentials({
+      refresh_token: config.oauth.refresh_token,
+      ...(config.oauth.access_token ? { access_token: config.oauth.access_token } : {}),
+      ...(config.oauth.expiry_date != null ? { expiry_date: config.oauth.expiry_date } : {}),
+    });
+    return client;
+  }
   return new google.auth.GoogleAuth({
     credentials: config.credentials,
-    scopes: GOOGLE_SCOPES,
+    scopes: [...GOOGLE_BACKUP_SCOPES],
   });
 }
 
-async function createDrivePort(config: Extract<BackupConfig, { configured: true }>): Promise<DrivePort> {
-  const google = await loadGoogle();
-  const drive = google.drive({ version: "v3", auth: await googleAuth(config) });
+export async function createDrivePort(
+  config: Extract<BackupConfig, { configured: true }>,
+  google?: GoogleApis["google"],
+): Promise<DrivePort> {
+  const sdk = google ?? (await loadGoogle());
+  const drive = sdk.drive({ version: "v3", auth: googleAuth(config, sdk) });
   const folderId = config.folderId;
 
   return {
@@ -505,11 +641,12 @@ async function requireDriveRef(
   return toDriveRef(fetched.data) ?? ref;
 }
 
-async function createSheetsPort(
+export async function createSheetsPort(
   config: Extract<BackupConfig, { configured: true }>,
+  google?: GoogleApis["google"],
 ): Promise<SheetsPort> {
-  const google = await loadGoogle();
-  const sheets = google.sheets({ version: "v4", auth: await googleAuth(config) });
+  const sdk = google ?? (await loadGoogle());
+  const sheets = sdk.sheets({ version: "v4", auth: googleAuth(config, sdk) });
   const spreadsheetId = config.spreadsheetId;
   const tab = await resolveSheetTab(sheets, spreadsheetId, config.sheetTab);
   const quoted = quoteSheetName(tab);
