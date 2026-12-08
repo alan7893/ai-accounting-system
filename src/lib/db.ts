@@ -1,5 +1,6 @@
 import path from "node:path";
 import Database from "better-sqlite3";
+import { ALAN_CLAIM_SHEET_ROW_BY_VOUCHER } from "@/lib/alan-claim-sheet-rows";
 import { formatHongKongTimestamp } from "@/lib/claim-day";
 import { nextClaimedAt } from "@/lib/claim";
 import { EXPENSE_NATURES } from "@/lib/expense-natures";
@@ -201,16 +202,41 @@ function ensureClaimTables(db: Database.Database): void {
   `);
   ensureColumn(db, "boss_claims", "voucher_no", "voucher_no INTEGER");
   ensureColumn(db, "boss_claims", "ledger_kind", "ledger_kind TEXT NOT NULL DEFAULT 'reimbursement'");
+  ensureColumn(db, "boss_claims", "sheet_row", "sheet_row INTEGER");
   ensureColumn(db, "employee_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "boss_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "cheques", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_voucher ON boss_claims(voucher_no);
     CREATE INDEX IF NOT EXISTS idx_boss_claims_ledger_kind ON boss_claims(ledger_kind);
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_sheet_row ON boss_claims(sheet_row);
     CREATE INDEX IF NOT EXISTS idx_employee_claims_warranty ON employee_claims(has_warranty);
     CREATE INDEX IF NOT EXISTS idx_boss_claims_warranty ON boss_claims(has_warranty);
     CREATE INDEX IF NOT EXISTS idx_cheques_warranty ON cheques(has_warranty);
   `);
+  backfillBossSheetRows(db);
+}
+
+/** Fill sheet_row from the checked Alan claim voucher→row map; never invent rows. */
+export function backfillBossSheetRows(db: Database.Database): {
+  updated: number;
+  mapped: number;
+} {
+  const update = db.prepare(
+    `UPDATE boss_claims
+     SET sheet_row = @sheet_row, updated_at = datetime('now')
+     WHERE voucher_no = @voucher_no
+       AND (sheet_row IS NULL OR sheet_row != @sheet_row)`,
+  );
+  let updated = 0;
+  const run = db.transaction(() => {
+    for (const [voucher_no, sheet_row] of ALAN_CLAIM_SHEET_ROW_BY_VOUCHER) {
+      const result = update.run({ voucher_no, sheet_row });
+      updated += Number(result.changes);
+    }
+  });
+  run();
+  return { updated, mapped: ALAN_CLAIM_SHEET_ROW_BY_VOUCHER.size };
 }
 
 function seedExpenseNatures(db: Database.Database): void {

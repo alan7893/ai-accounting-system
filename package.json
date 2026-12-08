@@ -11,6 +11,7 @@
     "test:smoke": "tsx scripts/smoke.ts",
     "migrate:claims": "tsx scripts/migrate-entries-to-claims.ts",
     "import:boss-claims": "tsx scripts/import-boss-claims.ts",
+    "map:boss-sheet-rows": "tsx scripts/apply-boss-sheet-rows.ts",
     "backup:drive": "tsx scripts/backup-drive.ts",
     "google:oauth-setup": "tsx scripts/google-oauth-setup.ts"
   },

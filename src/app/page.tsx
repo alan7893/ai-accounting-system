@@ -1,4 +1,5 @@
 import { ClaimsBrowser } from "@/components/ClaimsBrowser";
+import { parseVoucherQueryParam } from "@/lib/boss-sheet-links";
 import { listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
 import { listCompanies, listNatures } from "@/lib/db";
 import type { DocumentsTab } from "@/lib/types";
@@ -15,17 +16,24 @@ function parseTab(value: string | undefined): DocumentsTab {
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string | string[]; companyId?: string | string[] }>;
+  searchParams: Promise<{
+    tab?: string | string[];
+    companyId?: string | string[];
+    voucher?: string | string[];
+  }>;
 }) {
   const params = await searchParams;
   const requestedTab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
   const requestedCompany = Array.isArray(params.companyId) ? params.companyId[0] : params.companyId;
+  const requestedVoucher = Array.isArray(params.voucher) ? params.voucher[0] : params.voucher;
   const companies = listCompanies();
   const natures = listNatures();
   const initialCompanyId =
     requestedCompany && companies.some((company) => String(company.id) === requestedCompany)
       ? requestedCompany
       : "";
+  const initialVoucher = parseVoucherQueryParam(requestedVoucher);
+  const tab = parseTab(requestedTab);
 
   return (
     <main className="app-shell">
@@ -36,8 +44,9 @@ export default async function HomePage({
         initialDirectorClaims={listBossClaims({ ledgerKind: "director_ca" })}
         initialCheques={listCheques()}
         natures={natures}
-        initialTab={parseTab(requestedTab)}
+        initialTab={tab}
         initialCompanyId={initialCompanyId}
+        initialVoucher={initialVoucher}
       />
     </main>
   );

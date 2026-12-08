@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getCompany, getDb } from "@/lib/db";
+import { sheetRowForAlanClaimVoucher } from "@/lib/boss-sheet-links";
+import { backfillBossSheetRows, getCompany, getDb } from "@/lib/db";
 import { hongKongCalendar } from "@/lib/hk-period";
 import { isPaid, statusFromPaidAt } from "@/lib/paid-at";
 import {
@@ -32,7 +33,7 @@ const EMPLOYEE_COLUMNS = `
 const BOSS_COLUMNS = `
   e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
-  e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.ledger_kind,
+  e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.sheet_row, e.ledger_kind,
   e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
@@ -148,6 +149,7 @@ function presentBoss(row: BossClaim): BossClaim {
   return {
     ...presentPaid(row),
     voucher_no: row.voucher_no == null ? null : Number(row.voucher_no),
+    sheet_row: row.sheet_row == null ? null : Number(row.sheet_row),
     ledger_kind: normalizeBossLedgerKind(row.ledger_kind),
   };
 }
@@ -502,6 +504,7 @@ export function createBossClaim(
     counter_account_code?: string | null;
     counter_account_name?: string | null;
     voucher_no?: number | null;
+    sheet_row?: number | null;
     ledger_kind?: BossLedgerKind | null;
     /** When true, skip auto voucher allocation (leave null). Used for rare legacy rows. */
     skip_voucher?: boolean;
@@ -529,12 +532,12 @@ export function createBossClaim(
   const insertSql = `INSERT INTO boss_claims (
          boss_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
          description, nature, counter_account_code, counter_account_name, paid_at,
-         voucher_no, ledger_kind, has_warranty,
+         voucher_no, sheet_row, ledger_kind, has_warranty,
          file_path, file_name, mime_type, extraction_status, drive_file_id, legacy_entry_id
        ) VALUES (
          @boss_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
          @description, @nature, @counter_account_code, @counter_account_name, @paid_at,
-         @voucher_no, @ledger_kind, @has_warranty,
+         @voucher_no, @sheet_row, @ledger_kind, @has_warranty,
          @file_path, @file_name, @mime_type, @extraction_status, @drive_file_id, @legacy_entry_id
        )`;
 
@@ -553,11 +556,22 @@ export function createBossClaim(
         } else {
           voucher_no = peekNextBossVoucherNo(db);
         }
+        let sheet_row: number | null;
+        if (input.sheet_row === null) {
+          sheet_row = null;
+        } else if (input.sheet_row != null) {
+          const n = Number(input.sheet_row);
+          if (!Number.isInteger(n) || n <= 0) throw new Error("sheet_row 無效。");
+          sheet_row = n;
+        } else {
+          sheet_row = sheetRowForAlanClaimVoucher(voucher_no);
+        }
         const result = db.prepare(insertSql).run({
           ...fields,
           boss_name: name,
           ...account,
           voucher_no,
+          sheet_row,
           ledger_kind,
         });
         return Number(result.lastInsertRowid);
@@ -650,6 +664,29 @@ export function setBossClaimPaidAt(id: number, paidAt: string | null): BossClaim
     .prepare(`UPDATE boss_claims SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
     .run(emptyToNull(paidAt), id);
   return getBossClaim(id);
+}
+
+/** Set or clear the Google Sheet row for a boss / Director C/A claim. */
+export function setBossClaimSheetRow(id: number, sheetRow: number | null): BossClaim | undefined {
+  const existing = getBossClaim(id);
+  if (!existing) return undefined;
+  if (sheetRow != null) {
+    const n = Number(sheetRow);
+    if (!Number.isInteger(n) || n <= 0) throw new Error("sheet_row 無效。");
+    getDb()
+      .prepare(`UPDATE boss_claims SET sheet_row = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(n, id);
+  } else {
+    getDb()
+      .prepare(`UPDATE boss_claims SET sheet_row = NULL, updated_at = datetime('now') WHERE id = ?`)
+      .run(id);
+  }
+  return getBossClaim(id);
+}
+
+/** Re-apply the checked Alan claim voucher→sheet_row map to existing boss_claims. */
+export function applyAlanClaimSheetRows(): { updated: number; mapped: number } {
+  return backfillBossSheetRows(getDb());
 }
 
 export function deleteBossClaim(id: number): BossClaim | undefined {

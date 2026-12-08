@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
+  applyAlanClaimSheetRows,
   buildReport,
   createBossClaim,
   createCheque,
@@ -13,6 +14,7 @@ import {
   listCheques,
   listEmployeeClaims,
   migrateEntriesToClaims,
+  setBossClaimSheetRow,
   setEmployeeClaimPaidAt,
 } from "@/lib/claims-db";
 import { closeDb, createCompany, createEntry, getDb } from "@/lib/db";
@@ -206,12 +208,43 @@ describe("claims tables", () => {
       counter_account_code: "3001-0001",
     });
     assert.equal(historical.voucher_no, 653);
+    assert.equal(historical.sheet_row, 654);
     const next = createBossClaim({
       boss_name: "Next",
       company_id: company.id,
       amount: 11,
     });
     assert.equal(next.voucher_no, 654);
+    assert.equal(next.sheet_row, null);
+  });
+
+  it("maps Alan claim sheet_row from the checked voucher table and allows later fill", () => {
+    const company = createCompany({ name: "Sheet對照" });
+    const mapped = createBossClaim({
+      boss_name: "A",
+      company_id: company.id,
+      amount: 1,
+      voucher_no: 623,
+    });
+    assert.equal(mapped.sheet_row, 624);
+
+    const unmapped = createBossClaim({
+      boss_name: "B",
+      company_id: company.id,
+      amount: 2,
+      voucher_no: 655,
+    });
+    assert.equal(unmapped.sheet_row, null);
+
+    const filled = setBossClaimSheetRow(unmapped.id, 999);
+    assert.equal(filled?.sheet_row, 999);
+
+    getDb()
+      .prepare(`UPDATE boss_claims SET sheet_row = NULL WHERE voucher_no = 623`)
+      .run();
+    const report = applyAlanClaimSheetRows();
+    assert.ok(report.mapped >= 500);
+    assert.equal(listBossClaims().find((row) => row.voucher_no === 623)?.sheet_row, 624);
   });
 
   it("filters boss claims by ledger_kind and defaults Director C/A counter", () => {
