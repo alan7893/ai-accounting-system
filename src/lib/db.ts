@@ -102,9 +102,103 @@ function migrate(db: Database.Database): void {
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_account_code ON natures(account_code);
   `);
+  ensureClaimTables(db);
   seedExpenseNatures(db);
   backfillReimbursementDates(db);
   renameStoredAttachments(db);
+}
+
+/** employee_claims / boss_claims / cheques — see 2026-12-08 design spec. */
+function ensureClaimTables(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS employee_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_name TEXT NOT NULL,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'HKD',
+      document_date TEXT,
+      invoice_number TEXT,
+      vendor_name TEXT,
+      description TEXT,
+      nature TEXT,
+      claim_day TEXT,
+      paid_at TEXT,
+      file_path TEXT,
+      file_name TEXT,
+      mime_type TEXT,
+      extraction_status TEXT NOT NULL DEFAULT 'manual',
+      drive_file_id TEXT,
+      legacy_entry_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS boss_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      boss_name TEXT NOT NULL,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'HKD',
+      document_date TEXT,
+      invoice_number TEXT,
+      vendor_name TEXT,
+      description TEXT,
+      nature TEXT,
+      counter_account_code TEXT,
+      counter_account_name TEXT,
+      paid_at TEXT,
+      file_path TEXT,
+      file_name TEXT,
+      mime_type TEXT,
+      extraction_status TEXT NOT NULL DEFAULT 'manual',
+      drive_file_id TEXT,
+      legacy_entry_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS cheques (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      writer_name TEXT NOT NULL,
+      cheque_number TEXT,
+      cheque_date TEXT,
+      bank_account_code TEXT,
+      bank_account_name TEXT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'HKD',
+      document_date TEXT,
+      invoice_number TEXT,
+      vendor_name TEXT,
+      description TEXT,
+      nature TEXT,
+      paid_at TEXT,
+      file_path TEXT,
+      file_name TEXT,
+      mime_type TEXT,
+      extraction_status TEXT NOT NULL DEFAULT 'manual',
+      drive_file_id TEXT,
+      legacy_entry_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_employee_claims_company ON employee_claims(company_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_claims_date ON employee_claims(document_date);
+    CREATE INDEX IF NOT EXISTS idx_employee_claims_paid ON employee_claims(paid_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_claims_legacy ON employee_claims(legacy_entry_id);
+
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_company ON boss_claims(company_id);
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_date ON boss_claims(document_date);
+    CREATE INDEX IF NOT EXISTS idx_boss_claims_paid ON boss_claims(paid_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_legacy ON boss_claims(legacy_entry_id);
+
+    CREATE INDEX IF NOT EXISTS idx_cheques_company ON cheques(company_id);
+    CREATE INDEX IF NOT EXISTS idx_cheques_date ON cheques(document_date);
+    CREATE INDEX IF NOT EXISTS idx_cheques_paid ON cheques(paid_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cheques_legacy ON cheques(legacy_entry_id);
+  `);
 }
 
 function seedExpenseNatures(db: Database.Database): void {
@@ -276,13 +370,18 @@ export function updateCompany(
 }
 
 export function deleteCompany(id: number): { ok: true } | { ok: false; reason: string } {
-  const count = getDb()
-    .prepare(`SELECT COUNT(*) AS c FROM entries WHERE company_id = ?`)
-    .get(id) as { c: number };
-  if (count.c > 0) {
+  const db = getDb();
+  const counts = [
+    (db.prepare(`SELECT COUNT(*) AS c FROM entries WHERE company_id = ?`).get(id) as { c: number }).c,
+    (db.prepare(`SELECT COUNT(*) AS c FROM employee_claims WHERE company_id = ?`).get(id) as { c: number })
+      .c,
+    (db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE company_id = ?`).get(id) as { c: number }).c,
+    (db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE company_id = ?`).get(id) as { c: number }).c,
+  ];
+  if (counts.some((c) => c > 0)) {
     return { ok: false, reason: "此公司仍有單據記錄，無法刪除。" };
   }
-  const result = getDb().prepare(`DELETE FROM companies WHERE id = ?`).run(id);
+  const result = db.prepare(`DELETE FROM companies WHERE id = ?`).run(id);
   if (result.changes === 0) {
     return { ok: false, reason: "找不到此公司。" };
   }
@@ -605,10 +704,11 @@ export function updateNature(
        WHERE id = ?`,
     ).run(cleaned.account_code, cleaned.label, id);
     if (cleaned.label !== current.label) {
-      db.prepare(`UPDATE entries SET nature = ?, updated_at = datetime('now') WHERE nature = ?`).run(
-        cleaned.label,
-        current.label,
-      );
+      for (const table of ["entries", "employee_claims", "boss_claims", "cheques"] as const) {
+        db.prepare(
+          `UPDATE ${table} SET nature = ?, updated_at = datetime('now') WHERE nature = ?`,
+        ).run(cleaned.label, current.label);
+      }
     }
   })();
   const nature = getNature(id);
@@ -628,16 +728,25 @@ export function renameNature(
 export function deleteNature(id: number): { ok: true } | { ok: false; reason: string } {
   const current = getNature(id);
   if (!current) return { ok: false, reason: "找不到此性質。" };
-  const count = getDb()
-    .prepare(`SELECT COUNT(*) AS c FROM entries WHERE nature = ?`)
-    .get(current.label) as { c: number };
-  if (count.c > 0) {
+  const db = getDb();
+  const count =
+    (db.prepare(`SELECT COUNT(*) AS c FROM entries WHERE nature = ?`).get(current.label) as { c: number })
+      .c +
+    (
+      db.prepare(`SELECT COUNT(*) AS c FROM employee_claims WHERE nature = ?`).get(current.label) as {
+        c: number;
+      }
+    ).c +
+    (db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE nature = ?`).get(current.label) as { c: number })
+      .c +
+    (db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE nature = ?`).get(current.label) as { c: number }).c;
+  if (count > 0) {
     return {
       ok: false,
-      reason: `此性質仍有 ${count.c} 筆單據使用，無法刪除。請先改那些單據的性質；已儲存的性質會保留。`,
+      reason: `此性質仍有 ${count} 筆單據使用，無法刪除。請先改那些單據的性質；已儲存的性質會保留。`,
     };
   }
-  getDb().prepare(`DELETE FROM natures WHERE id = ?`).run(id);
+  db.prepare(`DELETE FROM natures WHERE id = ?`).run(id);
   return { ok: true };
 }
 

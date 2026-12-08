@@ -1,0 +1,1125 @@
+import fs from "node:fs";
+import path from "node:path";
+import { getCompany, getDb } from "@/lib/db";
+import { hongKongCalendar } from "@/lib/hk-period";
+import { isPaid, statusFromPaidAt } from "@/lib/paid-at";
+import {
+  BANK_COUNTER_ACCOUNTS,
+  DIRECTOR_COUNTER_ACCOUNTS,
+  resolvePayment,
+} from "@/lib/payment";
+import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
+import type {
+  BossClaim,
+  Cheque,
+  ClaimKind,
+  DocumentFilters,
+  EmployeeClaim,
+  ReportRow,
+  ReportSummary,
+} from "@/lib/types";
+
+const EMPLOYEE_COLUMNS = `
+  e.id, e.employee_name, e.company_id, c.name AS company_name, e.amount, e.currency,
+  e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature, e.claim_day, e.paid_at,
+  e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
+  e.created_at, e.updated_at
+`;
+
+const BOSS_COLUMNS = `
+  e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
+  e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
+  e.counter_account_code, e.counter_account_name, e.paid_at,
+  e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
+  e.created_at, e.updated_at
+`;
+
+const CHEQUE_COLUMNS = `
+  e.id, e.writer_name, e.cheque_number, e.cheque_date, e.bank_account_code, e.bank_account_name,
+  e.company_id, c.name AS company_name, e.amount, e.currency,
+  e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature, e.paid_at,
+  e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
+  e.created_at, e.updated_at
+`;
+
+export const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  employee: "員工 claim",
+  boss: "老闆 claim",
+  cheque: "支票",
+};
+
+export function hongKongToday(now = new Date()): string {
+  const { year, month, day } = hongKongCalendar(now);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function emptyToNull(value?: string | null): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : null;
+}
+
+function nextText(value: string | null | undefined, existing: string | null): string | null {
+  if (value === undefined) return existing;
+  return emptyToNull(value);
+}
+
+function orderSql(alias: string, filters: DocumentFilters): string {
+  if (filters.sort === "paid_at") {
+    const direction = filters.order === "asc" ? "ASC" : "DESC";
+    return `
+      ORDER BY
+        CASE WHEN ${alias}.paid_at IS NULL OR ${alias}.paid_at = '' THEN 1 ELSE 0 END ASC,
+        ${alias}.paid_at ${direction},
+        ${alias}.id DESC
+    `;
+  }
+  return `ORDER BY COALESCE(${alias}.document_date, ${alias}.created_at) DESC, ${alias}.id DESC`;
+}
+
+function buildWhere(
+  alias: string,
+  filters: DocumentFilters,
+  extraNameColumns: string[] = [],
+): { where: string[]; params: Record<string, unknown> } {
+  const where: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (filters.companyId) {
+    where.push(`${alias}.company_id = @companyId`);
+    params.companyId = filters.companyId;
+  }
+  if (filters.dateFrom) {
+    where.push(`${alias}.document_date >= @dateFrom`);
+    params.dateFrom = filters.dateFrom;
+  }
+  if (filters.dateTo) {
+    where.push(`${alias}.document_date <= @dateTo`);
+    params.dateTo = filters.dateTo;
+  }
+  if (filters.amountMin !== undefined && !Number.isNaN(filters.amountMin)) {
+    where.push(`${alias}.amount >= @amountMin`);
+    params.amountMin = filters.amountMin;
+  }
+  if (filters.amountMax !== undefined && !Number.isNaN(filters.amountMax)) {
+    where.push(`${alias}.amount <= @amountMax`);
+    params.amountMax = filters.amountMax;
+  }
+  if (filters.paidStatus === "paid") {
+    where.push(`${alias}.paid_at IS NOT NULL AND ${alias}.paid_at != ''`);
+  } else if (filters.paidStatus === "unpaid") {
+    where.push(`(${alias}.paid_at IS NULL OR ${alias}.paid_at = '')`);
+  }
+  if (filters.q?.trim()) {
+    const nameOr = extraNameColumns.map((col) => `${alias}.${col} LIKE @q`).join(" OR ");
+    where.push(
+      `(${nameOr ? `${nameOr} OR ` : ""}${alias}.vendor_name LIKE @q OR ${alias}.invoice_number LIKE @q
+        OR ${alias}.description LIKE @q OR ${alias}.nature LIKE @q OR c.name LIKE @q)`,
+    );
+    params.q = `%${filters.q.trim()}%`;
+  }
+  return { where, params };
+}
+
+function presentPaid<T extends { paid_at: string | null }>(row: T): T {
+  return { ...row, paid_at: emptyToNull(row.paid_at) };
+}
+
+function reservedPaths(db: ReturnType<typeof getDb>, exclude?: { table: string; id: number }): string[] {
+  const tables = ["entries", "employee_claims", "boss_claims", "cheques"] as const;
+  const names: string[] = [];
+  for (const table of tables) {
+    const sql =
+      exclude?.table === table
+        ? `SELECT file_path FROM ${table} WHERE id != ? AND file_path IS NOT NULL AND trim(file_path) != ''`
+        : `SELECT file_path FROM ${table} WHERE file_path IS NOT NULL AND trim(file_path) != ''`;
+    const rows = (
+      exclude?.table === table ? db.prepare(sql).all(exclude.id) : db.prepare(sql).all()
+    ) as { file_path: string }[];
+    for (const row of rows) names.push(path.basename(row.file_path));
+  }
+  return names;
+}
+
+function applyClaimAttachmentRename(
+  table: "employee_claims" | "boss_claims" | "cheques",
+  id: number,
+): void {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type
+       FROM ${table} WHERE id = ?`,
+    )
+    .get(id) as
+    | {
+        id: number;
+        invoice_number: string | null;
+        document_date: string | null;
+        vendor_name: string | null;
+        file_path: string | null;
+        file_name: string | null;
+        mime_type: string | null;
+      }
+    | undefined;
+  if (!row?.file_path) return;
+
+  const staged = stageAttachmentRename({
+    entryId: row.id,
+    invoiceNumber: row.invoice_number,
+    documentDate: row.document_date,
+    vendorName: row.vendor_name,
+    filePath: row.file_path,
+    fileName: row.file_name,
+    mimeType: row.mime_type,
+    reserved: reservedPaths(db, { table, id }),
+  });
+  if (!staged) return;
+  if (staged.filePath === row.file_path && staged.fileName === row.file_name) return;
+
+  try {
+    db.prepare(
+      `UPDATE ${table} SET file_path = @file_path, file_name = @file_name WHERE id = @id`,
+    ).run({
+      id: row.id,
+      file_path: staged.filePath,
+      file_name: staged.fileName,
+    });
+  } catch (error) {
+    rollbackStagedAttachment(staged);
+    throw error;
+  }
+
+  if (!staged.copied || staged.previousPath === staged.filePath) return;
+  try {
+    const stillUsed = reservedPaths(db).includes(path.basename(staged.previousPath));
+    if (!stillUsed) deleteUpload(staged.previousPath);
+  } catch {
+    // Keep the new path; orphaned old copy is acceptable.
+  }
+}
+
+type CommonWrite = {
+  company_id: number;
+  amount: number;
+  currency?: string;
+  document_date?: string | null;
+  invoice_number?: string | null;
+  vendor_name?: string | null;
+  description?: string | null;
+  nature?: string | null;
+  paid_at?: string | null;
+  file_path?: string | null;
+  file_name?: string | null;
+  mime_type?: string | null;
+  extraction_status?: EmployeeClaim["extraction_status"];
+  legacy_entry_id?: number | null;
+  drive_file_id?: string | null;
+};
+
+function commonFields(input: CommonWrite) {
+  return {
+    company_id: input.company_id,
+    amount: input.amount,
+    currency: (input.currency || "HKD").trim().toUpperCase(),
+    document_date: emptyToNull(input.document_date),
+    invoice_number: emptyToNull(input.invoice_number),
+    vendor_name: emptyToNull(input.vendor_name),
+    description: emptyToNull(input.description),
+    nature: emptyToNull(input.nature),
+    paid_at: emptyToNull(input.paid_at),
+    file_path: emptyToNull(input.file_path),
+    file_name: emptyToNull(input.file_name),
+    mime_type: emptyToNull(input.mime_type),
+    extraction_status: input.extraction_status || "manual",
+    legacy_entry_id: input.legacy_entry_id ?? null,
+    drive_file_id: emptyToNull(input.drive_file_id),
+  };
+}
+
+// —— Employee claims ——
+
+export function listEmployeeClaims(filters: DocumentFilters = {}): EmployeeClaim[] {
+  const { where, params } = buildWhere("e", filters, ["employee_name"]);
+  const sql = `
+    SELECT ${EMPLOYEE_COLUMNS}
+    FROM employee_claims e
+    JOIN companies c ON c.id = e.company_id
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ${orderSql("e", filters)}
+  `;
+  return (getDb().prepare(sql).all(params) as EmployeeClaim[]).map(presentPaid);
+}
+
+export function getEmployeeClaim(id: number): EmployeeClaim | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT ${EMPLOYEE_COLUMNS}
+       FROM employee_claims e
+       JOIN companies c ON c.id = e.company_id
+       WHERE e.id = ?`,
+    )
+    .get(id) as EmployeeClaim | undefined;
+  return row ? presentPaid(row) : undefined;
+}
+
+export function createEmployeeClaim(
+  input: CommonWrite & { employee_name: string; claim_day?: string | null },
+): EmployeeClaim {
+  const name = input.employee_name.trim();
+  if (!name) throw new Error("請輸入員工姓名。");
+  const fields = commonFields(input);
+  const result = getDb()
+    .prepare(
+      `INSERT INTO employee_claims (
+         employee_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
+         description, nature, claim_day, paid_at, file_path, file_name, mime_type, extraction_status,
+         drive_file_id, legacy_entry_id
+       ) VALUES (
+         @employee_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
+         @description, @nature, @claim_day, @paid_at, @file_path, @file_name, @mime_type, @extraction_status,
+         @drive_file_id, @legacy_entry_id
+       )`,
+    )
+    .run({
+      ...fields,
+      employee_name: name,
+      claim_day: emptyToNull(input.claim_day),
+    });
+  const id = Number(result.lastInsertRowid);
+  if (fields.legacy_entry_id == null) applyClaimAttachmentRename("employee_claims", id);
+  return getEmployeeClaim(id)!;
+}
+
+export function updateEmployeeClaim(
+  id: number,
+  input: Partial<CommonWrite> & { employee_name?: string; claim_day?: string | null },
+): EmployeeClaim | undefined {
+  const existing = getEmployeeClaim(id);
+  if (!existing) return undefined;
+  const employee_name =
+    input.employee_name === undefined ? existing.employee_name : input.employee_name.trim();
+  if (!employee_name) throw new Error("請輸入員工姓名。");
+  getDb()
+    .prepare(
+      `UPDATE employee_claims
+       SET employee_name = @employee_name,
+           company_id = @company_id,
+           amount = @amount,
+           currency = @currency,
+           document_date = @document_date,
+           invoice_number = @invoice_number,
+           vendor_name = @vendor_name,
+           description = @description,
+           nature = @nature,
+           claim_day = @claim_day,
+           paid_at = @paid_at,
+           updated_at = datetime('now')
+       WHERE id = @id`,
+    )
+    .run({
+      id,
+      employee_name,
+      company_id: input.company_id ?? existing.company_id,
+      amount: input.amount ?? existing.amount,
+      currency: (input.currency ?? existing.currency).trim().toUpperCase(),
+      document_date: nextText(input.document_date, existing.document_date),
+      invoice_number: nextText(input.invoice_number, existing.invoice_number),
+      vendor_name: nextText(input.vendor_name, existing.vendor_name),
+      description: nextText(input.description, existing.description),
+      nature: nextText(input.nature, existing.nature),
+      claim_day: nextText(input.claim_day, existing.claim_day),
+      paid_at: nextText(input.paid_at, existing.paid_at),
+    });
+  applyClaimAttachmentRename("employee_claims", id);
+  return getEmployeeClaim(id);
+}
+
+export function setEmployeeClaimPaidAt(id: number, paidAt: string | null): EmployeeClaim | undefined {
+  const existing = getEmployeeClaim(id);
+  if (!existing) return undefined;
+  getDb()
+    .prepare(
+      `UPDATE employee_claims SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`,
+    )
+    .run(emptyToNull(paidAt), id);
+  return getEmployeeClaim(id);
+}
+
+export function deleteEmployeeClaim(id: number): EmployeeClaim | undefined {
+  const existing = getEmployeeClaim(id);
+  if (!existing) return undefined;
+  getDb().prepare(`DELETE FROM employee_claims WHERE id = ?`).run(id);
+  maybeDeleteOrphanUpload(existing.file_path);
+  return existing;
+}
+
+export function getEmployeeClaimDriveFileId(id: number): string | null {
+  const row = getDb()
+    .prepare(`SELECT drive_file_id FROM employee_claims WHERE id = ?`)
+    .get(id) as { drive_file_id: string | null } | undefined;
+  const value = row?.drive_file_id?.trim();
+  return value ? value : null;
+}
+
+export function setEmployeeClaimDriveFileId(id: number, fileId: string): void {
+  getDb().prepare(`UPDATE employee_claims SET drive_file_id = ? WHERE id = ?`).run(fileId, id);
+}
+
+// —— Boss claims ——
+
+export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
+  const { where, params } = buildWhere("e", filters, ["boss_name", "counter_account_name"]);
+  const sql = `
+    SELECT ${BOSS_COLUMNS}
+    FROM boss_claims e
+    JOIN companies c ON c.id = e.company_id
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ${orderSql("e", filters)}
+  `;
+  return (getDb().prepare(sql).all(params) as BossClaim[]).map(presentPaid);
+}
+
+export function getBossClaim(id: number): BossClaim | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT ${BOSS_COLUMNS}
+       FROM boss_claims e
+       JOIN companies c ON c.id = e.company_id
+       WHERE e.id = ?`,
+    )
+    .get(id) as BossClaim | undefined;
+  return row ? presentPaid(row) : undefined;
+}
+
+function resolveDirectorAccount(code?: string | null): {
+  counter_account_code: string | null;
+  counter_account_name: string | null;
+} {
+  if (!code?.trim()) {
+    const def = DIRECTOR_COUNTER_ACCOUNTS[0];
+    return { counter_account_code: def.code, counter_account_name: def.name };
+  }
+  const payment = resolvePayment({ source: "director", code });
+  if (!payment.ok) {
+    return { counter_account_code: code.trim(), counter_account_name: null };
+  }
+  return {
+    counter_account_code: payment.counter_account_code,
+    counter_account_name: payment.counter_account_name,
+  };
+}
+
+export function createBossClaim(
+  input: CommonWrite & {
+    boss_name: string;
+    counter_account_code?: string | null;
+    counter_account_name?: string | null;
+  },
+): BossClaim {
+  const name = input.boss_name.trim();
+  if (!name) throw new Error("請輸入老闆姓名。");
+  const fields = commonFields(input);
+  const account =
+    input.counter_account_name != null && input.counter_account_code != null
+      ? {
+          counter_account_code: emptyToNull(input.counter_account_code),
+          counter_account_name: emptyToNull(input.counter_account_name),
+        }
+      : resolveDirectorAccount(input.counter_account_code);
+  const result = getDb()
+    .prepare(
+      `INSERT INTO boss_claims (
+         boss_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
+         description, nature, counter_account_code, counter_account_name, paid_at,
+         file_path, file_name, mime_type, extraction_status, drive_file_id, legacy_entry_id
+       ) VALUES (
+         @boss_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
+         @description, @nature, @counter_account_code, @counter_account_name, @paid_at,
+         @file_path, @file_name, @mime_type, @extraction_status, @drive_file_id, @legacy_entry_id
+       )`,
+    )
+    .run({
+      ...fields,
+      boss_name: name,
+      ...account,
+    });
+  const id = Number(result.lastInsertRowid);
+  if (fields.legacy_entry_id == null) applyClaimAttachmentRename("boss_claims", id);
+  return getBossClaim(id)!;
+}
+
+export function updateBossClaim(
+  id: number,
+  input: Partial<CommonWrite> & {
+    boss_name?: string;
+    counter_account_code?: string | null;
+    counter_account_name?: string | null;
+  },
+): BossClaim | undefined {
+  const existing = getBossClaim(id);
+  if (!existing) return undefined;
+  const boss_name = input.boss_name === undefined ? existing.boss_name : input.boss_name.trim();
+  if (!boss_name) throw new Error("請輸入老闆姓名。");
+  let account = {
+    counter_account_code: existing.counter_account_code,
+    counter_account_name: existing.counter_account_name,
+  };
+  if (input.counter_account_code !== undefined || input.counter_account_name !== undefined) {
+    if (input.counter_account_name !== undefined) {
+      account = {
+        counter_account_code: nextText(input.counter_account_code, existing.counter_account_code),
+        counter_account_name: nextText(input.counter_account_name, existing.counter_account_name),
+      };
+    } else {
+      account = resolveDirectorAccount(input.counter_account_code);
+    }
+  }
+  getDb()
+    .prepare(
+      `UPDATE boss_claims
+       SET boss_name = @boss_name,
+           company_id = @company_id,
+           amount = @amount,
+           currency = @currency,
+           document_date = @document_date,
+           invoice_number = @invoice_number,
+           vendor_name = @vendor_name,
+           description = @description,
+           nature = @nature,
+           counter_account_code = @counter_account_code,
+           counter_account_name = @counter_account_name,
+           paid_at = @paid_at,
+           updated_at = datetime('now')
+       WHERE id = @id`,
+    )
+    .run({
+      id,
+      boss_name,
+      company_id: input.company_id ?? existing.company_id,
+      amount: input.amount ?? existing.amount,
+      currency: (input.currency ?? existing.currency).trim().toUpperCase(),
+      document_date: nextText(input.document_date, existing.document_date),
+      invoice_number: nextText(input.invoice_number, existing.invoice_number),
+      vendor_name: nextText(input.vendor_name, existing.vendor_name),
+      description: nextText(input.description, existing.description),
+      nature: nextText(input.nature, existing.nature),
+      counter_account_code: account.counter_account_code,
+      counter_account_name: account.counter_account_name,
+      paid_at: nextText(input.paid_at, existing.paid_at),
+    });
+  applyClaimAttachmentRename("boss_claims", id);
+  return getBossClaim(id);
+}
+
+export function setBossClaimPaidAt(id: number, paidAt: string | null): BossClaim | undefined {
+  const existing = getBossClaim(id);
+  if (!existing) return undefined;
+  getDb()
+    .prepare(`UPDATE boss_claims SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(emptyToNull(paidAt), id);
+  return getBossClaim(id);
+}
+
+export function deleteBossClaim(id: number): BossClaim | undefined {
+  const existing = getBossClaim(id);
+  if (!existing) return undefined;
+  getDb().prepare(`DELETE FROM boss_claims WHERE id = ?`).run(id);
+  maybeDeleteOrphanUpload(existing.file_path);
+  return existing;
+}
+
+export function getBossClaimDriveFileId(id: number): string | null {
+  const row = getDb()
+    .prepare(`SELECT drive_file_id FROM boss_claims WHERE id = ?`)
+    .get(id) as { drive_file_id: string | null } | undefined;
+  const value = row?.drive_file_id?.trim();
+  return value ? value : null;
+}
+
+export function setBossClaimDriveFileId(id: number, fileId: string): void {
+  getDb().prepare(`UPDATE boss_claims SET drive_file_id = ? WHERE id = ?`).run(fileId, id);
+}
+
+// —— Cheques ——
+
+export function listCheques(filters: DocumentFilters = {}): Cheque[] {
+  const { where, params } = buildWhere("e", filters, [
+    "writer_name",
+    "cheque_number",
+    "bank_account_name",
+  ]);
+  const sql = `
+    SELECT ${CHEQUE_COLUMNS}
+    FROM cheques e
+    JOIN companies c ON c.id = e.company_id
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ${orderSql("e", filters)}
+  `;
+  return (getDb().prepare(sql).all(params) as Cheque[]).map(presentPaid);
+}
+
+export function getCheque(id: number): Cheque | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT ${CHEQUE_COLUMNS}
+       FROM cheques e
+       JOIN companies c ON c.id = e.company_id
+       WHERE e.id = ?`,
+    )
+    .get(id) as Cheque | undefined;
+  return row ? presentPaid(row) : undefined;
+}
+
+function resolveBankAccount(code?: string | null): {
+  bank_account_code: string | null;
+  bank_account_name: string | null;
+} {
+  if (!code?.trim()) {
+    const def = BANK_COUNTER_ACCOUNTS[0];
+    return { bank_account_code: def.code, bank_account_name: def.name };
+  }
+  const payment = resolvePayment({ source: "bank", code });
+  if (!payment.ok) {
+    return { bank_account_code: code.trim(), bank_account_name: null };
+  }
+  return {
+    bank_account_code: payment.counter_account_code,
+    bank_account_name: payment.counter_account_name,
+  };
+}
+
+export function createCheque(
+  input: CommonWrite & {
+    writer_name: string;
+    cheque_number?: string | null;
+    cheque_date?: string | null;
+    bank_account_code?: string | null;
+    bank_account_name?: string | null;
+  },
+): Cheque {
+  const name = input.writer_name.trim();
+  if (!name) throw new Error("請輸入開票人姓名。");
+  const fields = commonFields(input);
+  const account =
+    input.bank_account_name != null && input.bank_account_code != null
+      ? {
+          bank_account_code: emptyToNull(input.bank_account_code),
+          bank_account_name: emptyToNull(input.bank_account_name),
+        }
+      : resolveBankAccount(input.bank_account_code);
+  const result = getDb()
+    .prepare(
+      `INSERT INTO cheques (
+         writer_name, cheque_number, cheque_date, bank_account_code, bank_account_name,
+         company_id, amount, currency, document_date, invoice_number, vendor_name,
+         description, nature, paid_at, file_path, file_name, mime_type, extraction_status,
+         drive_file_id, legacy_entry_id
+       ) VALUES (
+         @writer_name, @cheque_number, @cheque_date, @bank_account_code, @bank_account_name,
+         @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
+         @description, @nature, @paid_at, @file_path, @file_name, @mime_type, @extraction_status,
+         @drive_file_id, @legacy_entry_id
+       )`,
+    )
+    .run({
+      ...fields,
+      writer_name: name,
+      cheque_number: emptyToNull(input.cheque_number),
+      cheque_date: emptyToNull(input.cheque_date),
+      ...account,
+    });
+  const id = Number(result.lastInsertRowid);
+  if (fields.legacy_entry_id == null) applyClaimAttachmentRename("cheques", id);
+  return getCheque(id)!;
+}
+
+export function updateCheque(
+  id: number,
+  input: Partial<CommonWrite> & {
+    writer_name?: string;
+    cheque_number?: string | null;
+    cheque_date?: string | null;
+    bank_account_code?: string | null;
+    bank_account_name?: string | null;
+  },
+): Cheque | undefined {
+  const existing = getCheque(id);
+  if (!existing) return undefined;
+  const writer_name =
+    input.writer_name === undefined ? existing.writer_name : input.writer_name.trim();
+  if (!writer_name) throw new Error("請輸入開票人姓名。");
+  let account = {
+    bank_account_code: existing.bank_account_code,
+    bank_account_name: existing.bank_account_name,
+  };
+  if (input.bank_account_code !== undefined || input.bank_account_name !== undefined) {
+    if (input.bank_account_name !== undefined) {
+      account = {
+        bank_account_code: nextText(input.bank_account_code, existing.bank_account_code),
+        bank_account_name: nextText(input.bank_account_name, existing.bank_account_name),
+      };
+    } else {
+      account = resolveBankAccount(input.bank_account_code);
+    }
+  }
+  getDb()
+    .prepare(
+      `UPDATE cheques
+       SET writer_name = @writer_name,
+           cheque_number = @cheque_number,
+           cheque_date = @cheque_date,
+           bank_account_code = @bank_account_code,
+           bank_account_name = @bank_account_name,
+           company_id = @company_id,
+           amount = @amount,
+           currency = @currency,
+           document_date = @document_date,
+           invoice_number = @invoice_number,
+           vendor_name = @vendor_name,
+           description = @description,
+           nature = @nature,
+           paid_at = @paid_at,
+           updated_at = datetime('now')
+       WHERE id = @id`,
+    )
+    .run({
+      id,
+      writer_name,
+      cheque_number: nextText(input.cheque_number, existing.cheque_number),
+      cheque_date: nextText(input.cheque_date, existing.cheque_date),
+      bank_account_code: account.bank_account_code,
+      bank_account_name: account.bank_account_name,
+      company_id: input.company_id ?? existing.company_id,
+      amount: input.amount ?? existing.amount,
+      currency: (input.currency ?? existing.currency).trim().toUpperCase(),
+      document_date: nextText(input.document_date, existing.document_date),
+      invoice_number: nextText(input.invoice_number, existing.invoice_number),
+      vendor_name: nextText(input.vendor_name, existing.vendor_name),
+      description: nextText(input.description, existing.description),
+      nature: nextText(input.nature, existing.nature),
+      paid_at: nextText(input.paid_at, existing.paid_at),
+    });
+  applyClaimAttachmentRename("cheques", id);
+  return getCheque(id);
+}
+
+export function setChequePaidAt(id: number, paidAt: string | null): Cheque | undefined {
+  const existing = getCheque(id);
+  if (!existing) return undefined;
+  getDb()
+    .prepare(`UPDATE cheques SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(emptyToNull(paidAt), id);
+  return getCheque(id);
+}
+
+export function deleteCheque(id: number): Cheque | undefined {
+  const existing = getCheque(id);
+  if (!existing) return undefined;
+  getDb().prepare(`DELETE FROM cheques WHERE id = ?`).run(id);
+  maybeDeleteOrphanUpload(existing.file_path);
+  return existing;
+}
+
+/** Never delete an upload still referenced by entries or another claim row. */
+function maybeDeleteOrphanUpload(filePath: string | null | undefined): void {
+  if (!filePath?.trim()) return;
+  const db = getDb();
+  const tables = ["entries", "employee_claims", "boss_claims", "cheques"] as const;
+  for (const table of tables) {
+    const still = db
+      .prepare(`SELECT 1 AS ok FROM ${table} WHERE file_path = ? LIMIT 1`)
+      .get(filePath) as { ok: number } | undefined;
+    if (still) return;
+  }
+  deleteUpload(filePath);
+}
+
+export function getChequeDriveFileId(id: number): string | null {
+  const row = getDb()
+    .prepare(`SELECT drive_file_id FROM cheques WHERE id = ?`)
+    .get(id) as { drive_file_id: string | null } | undefined;
+  const value = row?.drive_file_id?.trim();
+  return value ? value : null;
+}
+
+export function setChequeDriveFileId(id: number, fileId: string): void {
+  getDb().prepare(`UPDATE cheques SET drive_file_id = ? WHERE id = ?`).run(fileId, id);
+}
+
+// —— Migration from entries ——
+
+export type MigrationReport = {
+  backupPath: string;
+  before: {
+    total: number;
+    director: number;
+    bank: number;
+    paid: number;
+    unpaid: number;
+    amountSum: number;
+  };
+  inserted: { boss: number; cheque: number };
+  skipped: { boss: number; cheque: number };
+  verified: boolean;
+  messages: string[];
+};
+
+type LegacyEntryRow = {
+  id: number;
+  company_id: number;
+  amount: number;
+  currency: string;
+  document_date: string | null;
+  claim_day: string | null;
+  nature: string | null;
+  payment_source: string;
+  counter_account_code: string | null;
+  counter_account_name: string | null;
+  reimbursement_date: string | null;
+  invoice_number: string | null;
+  vendor_name: string | null;
+  description: string | null;
+  file_path: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  extraction_status: string;
+  drive_file_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export function backupDatabaseFile(dbPath: string, backupDir?: string): string {
+  const dir = backupDir ?? path.dirname(dbPath);
+  fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = path.join(dir, `ledger.sqlite.pre-claims-migrate-${stamp}`);
+  fs.copyFileSync(/* turbopackIgnore: true */ dbPath, /* turbopackIgnore: true */ backupPath);
+  // Also copy WAL/SHM if present so a restore can be consistent.
+  for (const suffix of ["-wal", "-shm"] as const) {
+    const side = `${dbPath}${suffix}`;
+    if (fs.existsSync(/* turbopackIgnore: true */ side)) {
+      fs.copyFileSync(
+        /* turbopackIgnore: true */ side,
+        /* turbopackIgnore: true */ `${backupPath}${suffix}`,
+      );
+    }
+  }
+  return backupPath;
+}
+
+export function migrateEntriesToClaims(options?: {
+  backupDir?: string;
+  dbPath?: string;
+}): MigrationReport {
+  const db = getDb();
+  const dbPath = options?.dbPath ?? path.join(process.env.DATA_DIR || "data", "ledger.sqlite");
+  // Prefer absolute path from open database when available via pragma.
+  const resolvedPath = (
+    db.pragma("database_list") as Array<{ seq: number; name: string; file: string }>
+  ).find((item) => item.name === "main")?.file;
+  const fileToBackup = resolvedPath && resolvedPath.length > 0 ? resolvedPath : dbPath;
+
+  // Checkpoint WAL so the main file contains latest pages before copy.
+  try {
+    db.pragma("wal_checkpoint(TRUNCATE)");
+  } catch {
+    // Non-fatal; still copy what we can.
+  }
+  const backupPath = backupDatabaseFile(fileToBackup, options?.backupDir);
+
+  const beforeRows = db
+    .prepare(
+      `SELECT payment_source,
+              COUNT(*) AS c,
+              SUM(amount) AS amount_sum,
+              SUM(CASE WHEN reimbursement_date IS NOT NULL AND reimbursement_date != '' THEN 1 ELSE 0 END) AS paid
+       FROM entries
+       GROUP BY payment_source`,
+    )
+    .all() as Array<{
+    payment_source: string;
+    c: number;
+    amount_sum: number | null;
+    paid: number;
+  }>;
+
+  let director = 0;
+  let bank = 0;
+  let paid = 0;
+  let amountSum = 0;
+  for (const row of beforeRows) {
+    if (row.payment_source === "director") director = row.c;
+    else bank += row.c;
+    paid += row.paid;
+    amountSum += Number(row.amount_sum) || 0;
+  }
+  const total = director + bank;
+  const unpaid = total - paid;
+
+  const messages: string[] = [];
+  let bossInserted = 0;
+  let chequeInserted = 0;
+  let bossSkipped = 0;
+  let chequeSkipped = 0;
+
+  const directors = db
+    .prepare(`SELECT * FROM entries WHERE payment_source = 'director' ORDER BY id`)
+    .all() as LegacyEntryRow[];
+  const banks = db
+    .prepare(`SELECT * FROM entries WHERE payment_source = 'bank' OR payment_source IS NULL OR payment_source = '' ORDER BY id`)
+    .all() as LegacyEntryRow[];
+
+  const hasBossLegacy = db.prepare(
+    `SELECT 1 AS ok FROM boss_claims WHERE legacy_entry_id = ? LIMIT 1`,
+  );
+  const hasChequeLegacy = db.prepare(
+    `SELECT 1 AS ok FROM cheques WHERE legacy_entry_id = ? LIMIT 1`,
+  );
+
+  const run = db.transaction(() => {
+    for (const row of directors) {
+      if (hasBossLegacy.get(row.id)) {
+        bossSkipped += 1;
+        continue;
+      }
+      if (!getCompany(row.company_id)) {
+        messages.push(`跳過 entries#${row.id}：找不到公司 ${row.company_id}`);
+        continue;
+      }
+      const bossName = emptyToNull(row.counter_account_name) || "Director";
+      createBossClaim({
+        boss_name: bossName,
+        company_id: row.company_id,
+        amount: row.amount,
+        currency: row.currency,
+        document_date: row.document_date,
+        invoice_number: row.invoice_number,
+        vendor_name: row.vendor_name,
+        description: row.description,
+        nature: row.nature,
+        counter_account_code: row.counter_account_code,
+        counter_account_name: row.counter_account_name,
+        paid_at: row.reimbursement_date,
+        file_path: row.file_path,
+        file_name: row.file_name,
+        mime_type: row.mime_type,
+        extraction_status: (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
+        drive_file_id: row.drive_file_id,
+        legacy_entry_id: row.id,
+      });
+      bossInserted += 1;
+    }
+
+    for (const row of banks) {
+      if (hasChequeLegacy.get(row.id)) {
+        chequeSkipped += 1;
+        continue;
+      }
+      if (!getCompany(row.company_id)) {
+        messages.push(`跳過 entries#${row.id}：找不到公司 ${row.company_id}`);
+        continue;
+      }
+      const writer =
+        emptyToNull(row.counter_account_name) || emptyToNull(row.counter_account_code) || "Bank";
+      createCheque({
+        writer_name: writer,
+        cheque_number: null,
+        cheque_date: null,
+        bank_account_code: row.counter_account_code,
+        bank_account_name: row.counter_account_name,
+        company_id: row.company_id,
+        amount: row.amount,
+        currency: row.currency,
+        document_date: row.document_date,
+        invoice_number: row.invoice_number,
+        vendor_name: row.vendor_name,
+        description: row.description,
+        nature: row.nature,
+        paid_at: row.reimbursement_date,
+        file_path: row.file_path,
+        file_name: row.file_name,
+        mime_type: row.mime_type,
+        extraction_status: (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
+        drive_file_id: row.drive_file_id,
+        legacy_entry_id: row.id,
+      });
+      chequeInserted += 1;
+    }
+  });
+  run();
+
+  const bossTotal = (
+    db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE legacy_entry_id IS NOT NULL`).get() as {
+      c: number;
+    }
+  ).c;
+  const chequeTotal = (
+    db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE legacy_entry_id IS NOT NULL`).get() as {
+      c: number;
+    }
+  ).c;
+
+  const verified = bossTotal === director && chequeTotal === banks.length;
+  if (!verified) {
+    messages.push(
+      `核對失敗：director=${director} boss_legacy=${bossTotal}; bank_rows=${banks.length} cheque_legacy=${chequeTotal}`,
+    );
+  } else {
+    messages.push("核對通過：來源列數與目標 legacy 列數一致。");
+  }
+
+  return {
+    backupPath,
+    before: { total, director, bank: banks.length, paid, unpaid, amountSum },
+    inserted: { boss: bossInserted, cheque: chequeInserted },
+    skipped: { boss: bossSkipped, cheque: chequeSkipped },
+    verified,
+    messages,
+  };
+}
+
+// —— Reports ——
+
+function monthBounds(month: string): { from: string; to: string } | null {
+  const match = month.trim().match(/^(\d{4})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const mon = Number(match[2]);
+  if (mon < 1 || mon > 12) return null;
+  const last = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  return {
+    from: `${match[1]}-${match[2]}-01`,
+    to: `${match[1]}-${match[2]}-${String(last).padStart(2, "0")}`,
+  };
+}
+
+export function buildReport(input: {
+  month: string;
+  companyId?: number | null;
+}): ReportSummary {
+  const bounds = monthBounds(input.month);
+  if (!bounds) throw new Error("月份須為 YYYY-MM。");
+  const filters: DocumentFilters = {
+    dateFrom: bounds.from,
+    dateTo: bounds.to,
+    companyId: input.companyId ?? undefined,
+  };
+
+  const employees = listEmployeeClaims(filters);
+  const bosses = listBossClaims(filters);
+  const cheques = listCheques(filters);
+
+  const rows: ReportRow[] = [
+    ...employees.map((item) => ({
+      kind: "employee" as const,
+      id: item.id,
+      name: item.employee_name,
+      company_id: item.company_id,
+      company_name: item.company_name || "",
+      amount: item.amount,
+      currency: item.currency,
+      document_date: item.document_date,
+      paid_at: item.paid_at,
+      nature: item.nature,
+      vendor_name: item.vendor_name,
+      invoice_number: item.invoice_number,
+    })),
+    ...bosses.map((item) => ({
+      kind: "boss" as const,
+      id: item.id,
+      name: item.boss_name,
+      company_id: item.company_id,
+      company_name: item.company_name || "",
+      amount: item.amount,
+      currency: item.currency,
+      document_date: item.document_date,
+      paid_at: item.paid_at,
+      nature: item.nature,
+      vendor_name: item.vendor_name,
+      invoice_number: item.invoice_number,
+    })),
+    ...cheques.map((item) => ({
+      kind: "cheque" as const,
+      id: item.id,
+      name: item.writer_name,
+      company_id: item.company_id,
+      company_name: item.company_name || "",
+      amount: item.amount,
+      currency: item.currency,
+      document_date: item.document_date,
+      paid_at: item.paid_at,
+      nature: item.nature,
+      vendor_name: item.vendor_name,
+      invoice_number: item.invoice_number,
+    })),
+  ].sort((a, b) => {
+    const ad = a.document_date || "";
+    const bd = b.document_date || "";
+    if (ad !== bd) return bd.localeCompare(ad);
+    return b.id - a.id;
+  });
+
+  const sum = (items: { amount: number }[]) =>
+    items.reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+  const paidCount = (items: { paid_at: string | null }[]) =>
+    items.filter((item) => isPaid(item.paid_at)).length;
+
+  const natureMap = new Map<string, { amount: number; count: number }>();
+  for (const row of rows) {
+    const key = row.nature?.trim() || "未分類";
+    const current = natureMap.get(key) || { amount: 0, count: 0 };
+    current.amount += Number(row.amount) || 0;
+    current.count += 1;
+    natureMap.set(key, current);
+  }
+
+  return {
+    month: input.month,
+    companyId: input.companyId ?? null,
+    totals: {
+      employee: sum(employees),
+      boss: sum(bosses),
+      cheque: sum(cheques),
+    },
+    counts: {
+      employee: {
+        unpaid: employees.length - paidCount(employees),
+        paid: paidCount(employees),
+      },
+      boss: {
+        unpaid: bosses.length - paidCount(bosses),
+        paid: paidCount(bosses),
+      },
+      cheque: {
+        unpaid: cheques.length - paidCount(cheques),
+        paid: paidCount(cheques),
+      },
+    },
+    byNature: [...natureMap.entries()]
+      .map(([nature, stats]) => ({ nature, ...stats }))
+      .sort((a, b) => b.amount - a.amount || a.nature.localeCompare(b.nature, "zh-HK")),
+    bySource: [
+      {
+        kind: "employee",
+        label: CLAIM_KIND_LABELS.employee,
+        amount: sum(employees),
+        count: employees.length,
+      },
+      {
+        kind: "boss",
+        label: CLAIM_KIND_LABELS.boss,
+        amount: sum(bosses),
+        count: bosses.length,
+      },
+      {
+        kind: "cheque",
+        label: CLAIM_KIND_LABELS.cheque,
+        amount: sum(cheques),
+        count: cheques.length,
+      },
+    ],
+    rows,
+  };
+}
+
+export { statusFromPaidAt };

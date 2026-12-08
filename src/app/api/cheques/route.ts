@@ -1,0 +1,136 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { jsonError, requireApiAuth } from "@/lib/api";
+import { createCheque, listCheques } from "@/lib/claims-db";
+import { getCompany } from "@/lib/db";
+import {
+  readFilterDate,
+  readNature,
+  readOptionalDate,
+  readPaidStatusParam,
+  readUploadedFile,
+} from "@/lib/document-api";
+import { enqueueLedgerBackup } from "@/lib/google-backup";
+
+const schema = z.object({
+  writer_name: z.string().trim().min(1, "請輸入開票人姓名。"),
+  company_id: z.coerce.number().int().positive(),
+  amount: z.coerce.number().finite(),
+  currency: z.string().trim().min(1).default("HKD"),
+  document_date: z.string().trim().optional().nullable(),
+  nature: z.string().trim().max(100, "性質請少於 100 字。").optional().nullable(),
+  cheque_number: z.string().trim().optional().nullable(),
+  cheque_date: z.string().trim().optional().nullable(),
+  bank_account_code: z.string().trim().max(32).optional().nullable(),
+  paid_at: z.string().trim().optional().nullable(),
+  invoice_number: z.string().trim().optional().nullable(),
+  vendor_name: z.string().trim().optional().nullable(),
+  description: z.string().trim().optional().nullable(),
+  extraction_status: z.enum(["manual", "extracted", "unavailable"]).optional(),
+});
+
+export async function GET(request: Request) {
+  const denied = await requireApiAuth();
+  if (denied) return denied;
+
+  const url = new URL(request.url);
+  const dateFrom = readFilterDate(url.searchParams.get("dateFrom"), "發票日期");
+  if (!dateFrom.ok) return jsonError(dateFrom.error);
+  const dateTo = readFilterDate(url.searchParams.get("dateTo"), "發票日期");
+  if (!dateTo.ok) return jsonError(dateTo.error);
+  const paidStatus = readPaidStatusParam(url.searchParams.get("paidStatus"));
+  if (!paidStatus.ok) return jsonError(paidStatus.error);
+
+  let sort: "document_date" | "paid_at" | undefined;
+  const sortParam = url.searchParams.get("sort");
+  if (sortParam) {
+    if (sortParam !== "document_date" && sortParam !== "paid_at") {
+      return jsonError("排序方式無效。");
+    }
+    sort = sortParam;
+  }
+  let order: "asc" | "desc" | undefined;
+  const orderParam = url.searchParams.get("order");
+  if (orderParam) {
+    if (orderParam !== "asc" && orderParam !== "desc") return jsonError("排序方向無效。");
+    order = orderParam;
+  }
+
+  const companyId = url.searchParams.get("companyId");
+  const amountMin = url.searchParams.get("amountMin");
+  const amountMax = url.searchParams.get("amountMax");
+
+  const claims = listCheques({
+    companyId: companyId ? Number(companyId) : undefined,
+    dateFrom: dateFrom.value,
+    dateTo: dateTo.value,
+    amountMin: amountMin ? Number(amountMin) : undefined,
+    amountMax: amountMax ? Number(amountMax) : undefined,
+    q: url.searchParams.get("q") || undefined,
+    paidStatus: paidStatus.value,
+    sort,
+    order,
+  });
+  return NextResponse.json({ claims });
+}
+
+export async function POST(request: Request) {
+  const denied = await requireApiAuth();
+  if (denied) return denied;
+
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.includes("multipart/form-data")) {
+    return jsonError("請使用 multipart/form-data 上傳。");
+  }
+
+  const form = await request.formData();
+  const parsed = schema.safeParse({
+    writer_name: form.get("writer_name"),
+    company_id: form.get("company_id"),
+    amount: form.get("amount"),
+    currency: form.get("currency") || "HKD",
+    document_date: form.get("document_date"),
+    nature: form.get("nature"),
+    cheque_number: form.get("cheque_number"),
+    cheque_date: form.get("cheque_date"),
+    bank_account_code: form.get("bank_account_code"),
+    paid_at: form.get("paid_at"),
+    invoice_number: form.get("invoice_number"),
+    vendor_name: form.get("vendor_name"),
+    description: form.get("description"),
+    extraction_status: form.get("extraction_status") || "manual",
+  });
+  if (!parsed.success) {
+    return jsonError(parsed.error.issues[0]?.message || "資料無效。");
+  }
+
+  const documentDate = readOptionalDate(parsed.data.document_date, "發票日期");
+  if (!documentDate.ok) return jsonError(documentDate.error);
+  const paidAt = readOptionalDate(parsed.data.paid_at, "已付日期");
+  if (!paidAt.ok) return jsonError(paidAt.error);
+  const chequeDate = readOptionalDate(parsed.data.cheque_date, "支票日期");
+  if (!chequeDate.ok) return jsonError(chequeDate.error);
+  const nature = readNature(parsed.data.nature);
+  if (!nature.ok) return jsonError(nature.error);
+  if (!getCompany(parsed.data.company_id)) return jsonError("找不到所選公司。", 404);
+
+  const uploaded = await readUploadedFile(form);
+  if (uploaded.error) return jsonError(uploaded.error, uploaded.error.includes("找不到") ? 404 : 400);
+
+  try {
+    const claim = createCheque({
+      ...parsed.data,
+      document_date: documentDate.value,
+      paid_at: paidAt.value,
+      cheque_date: chequeDate.value,
+      nature: nature.nature,
+      file_path: uploaded.fileMeta?.relativePath ?? null,
+      file_name: uploaded.fileMeta?.fileName ?? null,
+      mime_type: uploaded.fileMeta?.mimeType ?? null,
+    });
+    enqueueLedgerBackup({ kind: "cheque", record: claim });
+    return NextResponse.json({ claim }, { status: 201 });
+  } catch (error) {
+    return jsonError(error instanceof Error ? error.message : "儲存失敗。");
+  }
+}

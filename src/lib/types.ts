@@ -83,3 +83,96 @@ export type EntryFilters = {
   order?: SortOrder;
   paymentSource?: PaymentSource;
 };
+
+export type ExtractionStatus = "manual" | "extracted" | "unavailable";
+
+export type PaidStatus = "unpaid" | "paid";
+
+export type ClaimKind = "employee" | "boss" | "cheque";
+
+export type DocumentFilters = {
+  companyId?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  amountMin?: number;
+  amountMax?: number;
+  q?: string;
+  paidStatus?: PaidStatus;
+  sort?: "document_date" | "paid_at";
+  order?: SortOrder;
+};
+
+/** Shared invoice/receipt fields on the three new ledgers. */
+export type DocumentBase = {
+  id: number;
+  company_id: number;
+  company_name?: string;
+  amount: number;
+  currency: string;
+  document_date: string | null;
+  invoice_number: string | null;
+  vendor_name: string | null;
+  description: string | null;
+  nature: string | null;
+  paid_at: string | null;
+  file_path: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  extraction_status: ExtractionStatus;
+  drive_file_id?: string | null;
+  legacy_entry_id: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type EmployeeClaim = DocumentBase & {
+  employee_name: string;
+  claim_day: string | null;
+};
+
+export type BossClaim = DocumentBase & {
+  boss_name: string;
+  counter_account_code: string | null;
+  counter_account_name: string | null;
+};
+
+export type Cheque = DocumentBase & {
+  writer_name: string;
+  cheque_number: string | null;
+  cheque_date: string | null;
+  bank_account_code: string | null;
+  bank_account_name: string | null;
+};
+
+export type ReportRow = {
+  kind: ClaimKind;
+  id: number;
+  name: string;
+  company_id: number;
+  company_name: string;
+  amount: number;
+  currency: string;
+  document_date: string | null;
+  paid_at: string | null;
+  nature: string | null;
+  vendor_name: string | null;
+  invoice_number: string | null;
+};
+
+export type ReportSummary = {
+  month: string;
+  companyId: number | null;
+  totals: {
+    employee: number;
+    boss: number;
+    cheque: number;
+  };
+  counts: {
+    employee: { unpaid: number; paid: number };
+    boss: { unpaid: number; paid: number };
+    cheque: { unpaid: number; paid: number };
+  };
+  byNature: Array<{ nature: string; amount: number; count: number }>;
+  bySource: Array<{ kind: ClaimKind; label: string; amount: number; count: number }>;
+  rows: ReportRow[];
+};
