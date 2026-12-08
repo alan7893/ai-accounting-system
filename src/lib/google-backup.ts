@@ -266,7 +266,9 @@ function readCredentials(
   if (!filePath) return { ok: false, reason: SKIP_CREDENTIALS };
   let text: string;
   try {
-    text = fs.readFileSync(filePath, "utf8");
+    // The path comes from env and may sit outside this project. Ignore it so
+    // Turbopack does not trace the whole repository while bundling the route.
+    text = fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8");
   } catch {
     return {
       ok: false,
@@ -348,7 +350,7 @@ function readStoredAttachment(entry: Entry): LocalAttachment | null {
   return {
     fileName,
     mimeType: entry.mime_type?.trim() || "application/octet-stream",
-    body: fs.readFileSync(absolute),
+    body: fs.readFileSync(/* turbopackIgnore: true */ absolute),
   };
 }
 
