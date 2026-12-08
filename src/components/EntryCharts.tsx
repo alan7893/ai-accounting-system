@@ -10,8 +10,8 @@ import {
 import type { NatureChoice } from "@/lib/nature";
 import type { Entry } from "@/lib/types";
 
-const MONTH_COLOR = "#0f5c4c";
-const NATURE_COLORS = ["#0f5c4c", "#c45c26", "#1f7a4d", "#3d6b8c", "#8a5a2a", "#4d6b5c"];
+const MONTH_COLOR = "#17644d";
+const NATURE_COLORS = ["#0f4c3a", "#c59b27", "#1b7a4a", "#3d6b62", "#8a7340", "#4d6b5c"];
 
 type Props = {
   entries: Entry[];

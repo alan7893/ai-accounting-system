@@ -22,17 +22,9 @@ export default async function NewEntryPage({
 
   return (
     <main className="app-shell">
-      <section className="panel rise" style={{ padding: "1.2rem", borderRadius: "1rem" }}>
-        <h1
-          style={{
-            margin: "0 0 0.35rem",
-            fontFamily: "var(--font-display), serif",
-            fontSize: "1.7rem",
-          }}
-        >
-          新增單據
-        </h1>
-        <p style={{ margin: "0 0 1.1rem", color: "var(--muted)" }}>
+      <section className="panel rise card-pad">
+        <h1 className="page-title">新增單據</h1>
+        <p className="page-lead" style={{ marginBottom: "1.1rem" }}>
           先選支付方式：銀行支付或董事墊支。發票日期是單據上印的日期。報銷日是相片拍攝日（香港時間）。已報銷日期留空代表未報銷。性質只可從設定的清單選擇。
         </p>
         <EntryComposer

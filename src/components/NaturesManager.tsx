@@ -109,8 +109,8 @@ export function NaturesManager({ initialNatures }: Props) {
   const canCreate = accountCode.trim().length > 0 && label.trim().length > 0;
 
   return (
-    <div style={{ display: "grid", gap: "1.1rem" }}>
-      <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
+    <div className="stack">
+      <section className="panel rise card-pad">
         <h1 className="page-title">設定</h1>
         <p className="page-lead">
           每個性質有科目編號和名稱，例如 6000-0011 Transportation。新增單據時只能從這份清單選擇。自動辨識也只會從清單配對；對不上就留空，並顯示模型想到的名稱，不會自動建立新性質。
@@ -162,14 +162,8 @@ export function NaturesManager({ initialNatures }: Props) {
         ) : null}
       </section>
 
-      <section className="panel rise" style={{ padding: "1.1rem", borderRadius: "1rem" }}>
-        <h2
-          style={{
-            margin: "0 0 0.8rem",
-            fontFamily: "var(--font-display), serif",
-            fontSize: "1.35rem",
-          }}
-        >
+      <section className="panel rise card-pad">
+        <h2 className="page-title page-title-sm" style={{ marginBottom: "0.8rem" }}>
           現有性質
         </h2>
         {natures.length === 0 ? (

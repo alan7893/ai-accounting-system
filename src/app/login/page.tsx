@@ -8,35 +8,13 @@ export default function LoginPage() {
   const configured = isAuthConfigured();
 
   return (
-    <main
-      className="app-shell"
-      style={{
-        minHeight: "100vh",
-        display: "grid",
-        placeItems: "center",
-      }}
-    >
-      <section
-        className="panel rise"
-        style={{
-          width: "min(440px, 100%)",
-          padding: "1.6rem 1.35rem",
-          borderRadius: "1.15rem",
-        }}
-      >
-        <p
-          style={{
-            margin: 0,
-            fontFamily: "var(--font-display), serif",
-            fontSize: "1.85rem",
-            color: "var(--brand-deep)",
-          }}
-        >
+    <main className="app-shell login-shell">
+      <section className="panel rise login-card">
+        <p className="brand-name" style={{ fontSize: "1.7rem" }}>
           GreedNews 帳簿
         </p>
-        <p style={{ margin: "0.45rem 0 1.2rem", color: "var(--muted)" }}>
-          私人存取。請輸入環境變數設定的密碼。
-        </p>
+        <p className="brand-sub">inv.greednews.com</p>
+        <p className="page-lead login-lead">私人存取。請輸入環境變數設定的密碼。</p>
         {!configured ? (
           <div className="banner warn">
             尚未設定 <code>APP_PASSWORD</code> 與 <code>SESSION_SECRET</code>。
