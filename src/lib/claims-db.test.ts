@@ -175,5 +175,84 @@ describe("claims tables", () => {
     assert.equal(report.counts.boss.paid, 1);
     assert.equal(report.byNature[0]?.nature, "Telecom");
     assert.equal(report.rows.length, 2);
+    assert.equal(report.rows.find((row) => row.kind === "boss")?.voucher_no, 654);
+  });
+
+  it("assigns sequential voucher numbers starting at 654 without collisions", () => {
+    const company = createCompany({ name: "憑證公司" });
+    const first = createBossClaim({
+      boss_name: "A",
+      company_id: company.id,
+      amount: 1,
+    });
+    const second = createBossClaim({
+      boss_name: "B",
+      company_id: company.id,
+      amount: 2,
+    });
+    assert.equal(first.voucher_no, 654);
+    assert.equal(second.voucher_no, 655);
+    assert.equal(first.ledger_kind, "reimbursement");
+    assert.equal(first.counter_account_code, "3001-0001");
+  });
+
+  it("accepts an explicit historical voucher_no and continues after it", () => {
+    const company = createCompany({ name: "歷史憑證" });
+    const historical = createBossClaim({
+      boss_name: "Hist",
+      company_id: company.id,
+      amount: 10,
+      voucher_no: 653,
+      counter_account_code: "3001-0001",
+    });
+    assert.equal(historical.voucher_no, 653);
+    const next = createBossClaim({
+      boss_name: "Next",
+      company_id: company.id,
+      amount: 11,
+    });
+    assert.equal(next.voucher_no, 654);
+  });
+
+  it("filters boss claims by ledger_kind and defaults Director C/A counter", () => {
+    const company = createCompany({ name: "分類公司" });
+    createBossClaim({
+      boss_name: "報銷",
+      company_id: company.id,
+      amount: 5,
+      ledger_kind: "reimbursement",
+    });
+    const director = createBossClaim({
+      boss_name: "往來",
+      company_id: company.id,
+      amount: 7,
+      ledger_kind: "director_ca",
+    });
+    assert.equal(director.ledger_kind, "director_ca");
+    assert.equal(director.counter_account_code, "3001-0001");
+    assert.equal(listBossClaims({ ledgerKind: "reimbursement" }).length, 1);
+    assert.equal(listBossClaims({ ledgerKind: "director_ca" }).length, 1);
+    assert.equal(listBossClaims().length, 2);
+  });
+
+  it("names boss attachments after voucher_no", () => {
+    const company = createCompany({ name: "附件公司" });
+    const uploads = path.join(dataDir, "uploads");
+    fs.mkdirSync(uploads, { recursive: true });
+    fs.writeFileSync(path.join(uploads, "temp-upload.pdf"), "%PDF-1.4");
+
+    const claim = createBossClaim({
+      boss_name: "檔案",
+      company_id: company.id,
+      amount: 9,
+      invoice_number: "T3002",
+      file_path: "temp-upload.pdf",
+      file_name: "receipt.pdf",
+      mime_type: "application/pdf",
+    });
+    assert.equal(claim.voucher_no, 654);
+    assert.equal(claim.file_path, "654.pdf");
+    assert.equal(claim.file_name, "654.pdf");
+    assert.ok(fs.existsSync(path.join(uploads, "654.pdf")));
   });
 });

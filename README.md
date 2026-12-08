@@ -6,14 +6,16 @@ UI 為繁體中文。目標網域 `invoice.greednews.com`（DNS／正式部署�
 ## 功能（MVP）
 
 - 公司資料：名稱、商業登記號碼（BR）、稅務編號、備註
-- **三種入數入口**（分表）：**員工 claim**、**老闆 claim**、**支票**；姓名為每列自由文字（無員工主檔）
-- 手機友善上傳：先上傳收據／發票；支票號碼／支票日期只在開票後填（可留空）
+- **四個單據分頁**：**員工 claim**、**老闆 claim**、**Director C/A**、**支票**（後兩者同表 `boss_claims`，以 `ledger_kind` 分開）；姓名為每列自由文字
+- 老闆／Director C/A 有獨立 **憑證號** `voucher_no`（與收據 `invoice_number` 分開）；新建由 654 起連續編號
+- 手機友善上傳：先上傳收據／發票；支票號碼／支票日期只在開票後填（可留空）；列表可預覽圖片與 PDF
 - 可選自動辨識（OpenAI Vision）：公司、金額、發票日期、貨幣等；**無 API key 時不假裝辨識**
 - **已付日期**（`paid_at`）：有值＝已付，空＝未付；列表可一鍵填今日
-- **報告**（`/reports`）：按發票月份＋公司彙總三種金額、未付／已付、按性質／來源拆解與明細（不做銀行對帳）
+- **報告**（`/reports`）：按發票月份＋公司彙總三種金額、未付／已付、按性質／來源拆解與明細（不做銀行對帳）；老闆列顯示憑證號
 - **性質**有科目編號和名稱；只可從設定清單選擇
-- 老闆 claim 可選 Director C/A；支票可選銀行帳戶
+- 老闆 claim 預設 `3001-0001 Director C/A - A`；Director C/A 分頁固定該科目；支票可選銀行帳戶
 - 舊 `entries` 表遷移後改為唯讀封存（`payment_source=director`→老闆，`bank`→支票）
+- 歷史老闆 claim 可本地 manifest 匯入：`npm run import:boss-claims -- --manifest …`
 - 上傳檔案持久化（SQLite + 本機 `data/`）；可選 Google Drive／Sheets 備份
 - 簡單私人密碼登入（環境變數，不寫死真實憑證）
 
@@ -82,11 +84,12 @@ npm start
 ## 建議操作流程
 
 1. **公司**頁新增公司（至少一間）
-2. 從 **單據** 分頁選員工 claim／老闆 claim／支票 → **新增**
+2. 從 **單據** 分頁選員工 claim／老闆 claim／Director C/A／支票 → **新增**
 3. 上傳／拍照收據或發票；若已設定 `OPENAI_API_KEY`，按「自動辨識」
 4. 填姓名、公司、金額等；支票號／日期可稍後補
 5. 在列表用「今日」標記已付，或到 **報告** 按月份彙總
 6. 正式站部署後跑一次遷移：`DATA_DIR=… npm run migrate:claims`（會先備份 DB）
+7. 匯入歷史老闆 claim（本地 JSON／CSV，先備份 DB）：`DATA_DIR=… npm run import:boss-claims -- --manifest ./manifest.json`
 
 ## 已報銷日期與舊資料
 

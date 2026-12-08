@@ -8,18 +8,26 @@ import { invoiceDateRange, hongKongCalendar, type InvoicePeriod } from "@/lib/hk
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
 import {
   BANK_COUNTER_ACCOUNTS,
+  DEFAULT_BOSS_COUNTER_ACCOUNT,
   DIRECTOR_COUNTER_ACCOUNTS,
 } from "@/lib/payment";
 import { statusFromPaidAt } from "@/lib/paid-at";
-import type { BossClaim, Cheque, ClaimKind, Company, EmployeeClaim } from "@/lib/types";
+import type {
+  BossClaim,
+  Cheque,
+  Company,
+  DocumentsTab,
+  EmployeeClaim,
+} from "@/lib/types";
 
 type Props = {
   companies: Company[];
   initialEmployeeClaims: EmployeeClaim[];
   initialBossClaims: BossClaim[];
+  initialDirectorClaims: BossClaim[];
   initialCheques: Cheque[];
   natures: NatureChoice[];
-  initialTab?: ClaimKind;
+  initialTab?: DocumentsTab;
   initialCompanyId?: string;
 };
 
@@ -56,30 +64,37 @@ const DATE_PRESETS: { id: InvoicePeriod; label: string }[] = [
   { id: "year", label: "今年" },
 ];
 
-const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+const TAB_LABELS: Record<DocumentsTab, string> = {
   employee: "員工 claim",
   boss: "老闆 claim",
+  director_ca: "Director C/A",
   cheque: "支票",
 };
 
-const KIND_TABS: ClaimKind[] = ["employee", "boss", "cheque"];
+const KIND_TABS: DocumentsTab[] = ["employee", "boss", "director_ca", "cheque"];
 
 function hongKongToday(now = new Date()): string {
   const { year, month, day } = hongKongCalendar(now);
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-const NEW_HREF: Record<ClaimKind, string> = {
+const NEW_HREF: Record<DocumentsTab, string> = {
   employee: "/employee-claims/new",
   boss: "/boss-claims/new",
+  director_ca: "/director-ca/new",
   cheque: "/cheques/new",
 };
 
-const API_PATH: Record<ClaimKind, string> = {
+const API_PATH: Record<DocumentsTab, string> = {
   employee: "/api/employee-claims",
   boss: "/api/boss-claims",
+  director_ca: "/api/boss-claims",
   cheque: "/api/cheques",
 };
+
+function isBossTab(tab: DocumentsTab): boolean {
+  return tab === "boss" || tab === "director_ca";
+}
 
 function formatAmount(amount: number, currency: string) {
   return `${currency} ${amount.toLocaleString("zh-HK", {
@@ -94,13 +109,13 @@ function natureLabel(value: string | null, natures: NatureChoice[]) {
   return match ? formatNature(match) : value;
 }
 
-function personLabel(kind: ClaimKind, row: EmployeeClaim | BossClaim | Cheque): string {
-  if (kind === "employee") return (row as EmployeeClaim).employee_name;
-  if (kind === "boss") return (row as BossClaim).boss_name;
+function personLabel(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque): string {
+  if (tab === "employee") return (row as EmployeeClaim).employee_name;
+  if (isBossTab(tab)) return (row as BossClaim).boss_name;
   return (row as Cheque).writer_name;
 }
 
-function draftFromRow(kind: ClaimKind, row: EmployeeClaim | BossClaim | Cheque): Draft {
+function draftFromRow(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque): Draft {
   const base: Draft = {
     company_id: String(row.company_id),
     amount: String(row.amount),
@@ -112,16 +127,16 @@ function draftFromRow(kind: ClaimKind, row: EmployeeClaim | BossClaim | Cheque):
     vendor_name: row.vendor_name || "",
     description: row.description || "",
   };
-  if (kind === "employee") {
+  if (tab === "employee") {
     const e = row as EmployeeClaim;
     return { ...base, employee_name: e.employee_name, claim_day: e.claim_day || "" };
   }
-  if (kind === "boss") {
+  if (isBossTab(tab)) {
     const b = row as BossClaim;
     return {
       ...base,
       boss_name: b.boss_name,
-      counter_account_code: b.counter_account_code || DIRECTOR_COUNTER_ACCOUNTS[0].code,
+      counter_account_code: b.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code,
     };
   }
   const c = row as Cheque;
@@ -134,11 +149,11 @@ function draftFromRow(kind: ClaimKind, row: EmployeeClaim | BossClaim | Cheque):
   };
 }
 
-function newHref(kind: ClaimKind, companyId: string) {
+function newHref(tab: DocumentsTab, companyId: string) {
   const params = new URLSearchParams();
   if (companyId) params.set("companyId", companyId);
   const query = params.toString();
-  const base = NEW_HREF[kind];
+  const base = NEW_HREF[tab];
   return query ? `${base}?${query}` : base;
 }
 
@@ -146,12 +161,13 @@ export function ClaimsBrowser({
   companies,
   initialEmployeeClaims,
   initialBossClaims,
+  initialDirectorClaims,
   initialCheques,
   natures,
   initialTab = "employee",
   initialCompanyId = "",
 }: Props) {
-  const [tab, setTab] = useState<ClaimKind>(initialTab);
+  const [tab, setTab] = useState<DocumentsTab>(initialTab);
   const [companyId, setCompanyId] = useState(initialCompanyId);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -160,6 +176,7 @@ export function ClaimsBrowser({
   const [q, setQ] = useState("");
   const [employeeClaims, setEmployeeClaims] = useState(initialEmployeeClaims);
   const [bossClaims, setBossClaims] = useState(initialBossClaims);
+  const [directorClaims, setDirectorClaims] = useState(initialDirectorClaims);
   const [cheques, setCheques] = useState(initialCheques);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -172,9 +189,15 @@ export function ClaimsBrowser({
 
   const rows = useMemo(() => {
     const list =
-      tab === "employee" ? employeeClaims : tab === "boss" ? bossClaims : cheques;
+      tab === "employee"
+        ? employeeClaims
+        : tab === "boss"
+          ? bossClaims
+          : tab === "director_ca"
+            ? directorClaims
+            : cheques;
     return list.filter((row) => !companyId || String(row.company_id) === companyId);
-  }, [tab, employeeClaims, bossClaims, cheques, companyId]);
+  }, [tab, employeeClaims, bossClaims, directorClaims, cheques, companyId]);
 
   const total = useMemo(
     () => rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
@@ -191,7 +214,10 @@ export function ClaimsBrowser({
     presetRanges.find((preset) => preset.from === dateFrom && preset.to === dateTo)?.id ?? "";
 
   const initialTotal =
-    initialEmployeeClaims.length + initialBossClaims.length + initialCheques.length;
+    initialEmployeeClaims.length +
+    initialBossClaims.length +
+    initialDirectorClaims.length +
+    initialCheques.length;
   const bookEmpty = initialTotal === 0;
 
   const filtersNarrow =
@@ -206,9 +232,10 @@ export function ClaimsBrowser({
     if (editingId !== null) editFormRef.current?.scrollIntoView({ block: "nearest" });
   }, [editingId]);
 
-  function setRowsForTab(kind: ClaimKind, next: EmployeeClaim[] | BossClaim[] | Cheque[]) {
+  function setRowsForTab(kind: DocumentsTab, next: EmployeeClaim[] | BossClaim[] | Cheque[]) {
     if (kind === "employee") setEmployeeClaims(next as EmployeeClaim[]);
     else if (kind === "boss") setBossClaims(next as BossClaim[]);
+    else if (kind === "director_ca") setDirectorClaims(next as BossClaim[]);
     else setCheques(next as Cheque[]);
   }
 
@@ -221,6 +248,7 @@ export function ClaimsBrowser({
     setQ("");
     setEmployeeClaims(initialEmployeeClaims);
     setBossClaims(initialBossClaims);
+    setDirectorClaims(initialDirectorClaims);
     setCheques(initialCheques);
     setError(null);
   }
@@ -231,7 +259,7 @@ export function ClaimsBrowser({
     setDateTo(range.to);
   }
 
-  async function applyFilters(overrides?: { sort?: string; kind?: ClaimKind }) {
+  async function applyFilters(overrides?: { sort?: string; kind?: DocumentsTab }) {
     setLoading(true);
     setError(null);
     const kind = overrides?.kind ?? tab;
@@ -249,6 +277,8 @@ export function ClaimsBrowser({
         params.set("sort", "paid_at");
         params.set("order", "asc");
       }
+      if (kind === "boss") params.set("ledgerKind", "reimbursement");
+      if (kind === "director_ca") params.set("ledgerKind", "director_ca");
       const res = await fetch(`${API_PATH[kind]}?${params.toString()}`);
       const data = (await res.json()) as {
         claims?: EmployeeClaim[] | BossClaim[] | Cheque[];
@@ -266,6 +296,14 @@ export function ClaimsBrowser({
     }
   }
 
+  function updateBossRow(id: number, claim: BossClaim) {
+    if (tab === "director_ca") {
+      setDirectorClaims((prev) => prev.map((row) => (row.id === id ? claim : row)));
+    } else {
+      setBossClaims((prev) => prev.map((row) => (row.id === id ? claim : row)));
+    }
+  }
+
   async function onDelete(id: number) {
     if (!confirm("確定刪除此記錄？相關檔案也會一併刪除。")) return;
     const res = await fetch(`${API_PATH[tab]}/${id}`, { method: "DELETE" });
@@ -278,6 +316,8 @@ export function ClaimsBrowser({
       setEmployeeClaims((prev) => prev.filter((row) => row.id !== id));
     } else if (tab === "boss") {
       setBossClaims((prev) => prev.filter((row) => row.id !== id));
+    } else if (tab === "director_ca") {
+      setDirectorClaims((prev) => prev.filter((row) => row.id !== id));
     } else {
       setCheques((prev) => prev.filter((row) => row.id !== id));
     }
@@ -308,10 +348,8 @@ export function ClaimsBrowser({
         setEmployeeClaims((prev) =>
           prev.map((row) => (row.id === id ? (data.claim as EmployeeClaim) : row)),
         );
-      } else if (tab === "boss") {
-        setBossClaims((prev) =>
-          prev.map((row) => (row.id === id ? (data.claim as BossClaim) : row)),
-        );
+      } else if (isBossTab(tab)) {
+        updateBossRow(id, data.claim as BossClaim);
       } else {
         setCheques((prev) =>
           prev.map((row) => (row.id === id ? (data.claim as Cheque) : row)),
@@ -349,9 +387,12 @@ export function ClaimsBrowser({
       if (tab === "employee") {
         body.employee_name = draft.employee_name;
         body.claim_day = draft.claim_day;
-      } else if (tab === "boss") {
+      } else if (isBossTab(tab)) {
         body.boss_name = draft.boss_name;
-        body.counter_account_code = draft.counter_account_code;
+        body.counter_account_code =
+          tab === "director_ca"
+            ? DEFAULT_BOSS_COUNTER_ACCOUNT.code
+            : draft.counter_account_code;
       } else {
         body.writer_name = draft.writer_name;
         body.cheque_number = draft.cheque_number;
@@ -375,10 +416,8 @@ export function ClaimsBrowser({
         setEmployeeClaims((prev) =>
           prev.map((row) => (row.id === data.claim!.id ? (data.claim as EmployeeClaim) : row)),
         );
-      } else if (tab === "boss") {
-        setBossClaims((prev) =>
-          prev.map((row) => (row.id === data.claim!.id ? (data.claim as BossClaim) : row)),
-        );
+      } else if (isBossTab(tab)) {
+        updateBossRow(data.claim!.id, data.claim as BossClaim);
       } else {
         setCheques((prev) =>
           prev.map((row) => (row.id === data.claim!.id ? (data.claim as Cheque) : row)),
@@ -442,7 +481,7 @@ export function ClaimsBrowser({
                 void applyFilters({ kind });
               }}
             >
-              {CLAIM_KIND_LABELS[kind]}
+              {TAB_LABELS[kind]}
             </button>
           ))}
         </div>
@@ -466,7 +505,7 @@ export function ClaimsBrowser({
                 aria-label="關鍵字"
                 enterKeyHint="search"
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="姓名／商戶／發票號／說明／性質"
+                placeholder="姓名／商戶／發票號／憑證號／說明／性質"
               />
             </div>
             <button className="btn btn-primary" type="submit" disabled={loading}>
@@ -571,7 +610,7 @@ export function ClaimsBrowser({
 
       <section className="hero-card" aria-label="目前列表合計">
         <p className="hero-kicker">
-          {CLAIM_KIND_LABELS[tab]} · 共 {rows.length} 筆
+          {TAB_LABELS[tab]} · 共 {rows.length} 筆
         </p>
         <p className="hero-total">
           {total.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -610,6 +649,7 @@ export function ClaimsBrowser({
                 <thead>
                   <tr>
                     <th scope="col">姓名</th>
+                    {isBossTab(tab) ? <th scope="col">憑證號</th> : null}
                     <th scope="col">發票日期</th>
                     <th scope="col">發票號碼</th>
                     <th scope="col" className="num">金額</th>
@@ -617,7 +657,7 @@ export function ClaimsBrowser({
                     <th scope="col">商戶</th>
                     <th scope="col">公司</th>
                     {tab === "employee" ? <th scope="col">報銷日</th> : null}
-                    {tab === "boss" ? <th scope="col">董事帳戶</th> : null}
+                    {isBossTab(tab) ? <th scope="col">董事帳戶</th> : null}
                     {tab === "cheque" ? (
                       <>
                         <th scope="col">支票號碼</th>
@@ -639,6 +679,9 @@ export function ClaimsBrowser({
                         className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""}`.trim()}
                       >
                         <td>{personLabel(tab, row)}</td>
+                        {isBossTab(tab) ? (
+                          <td>{(row as BossClaim).voucher_no ?? "—"}</td>
+                        ) : null}
                         <td>{row.document_date || "—"}</td>
                         <td>{row.invoice_number || "—"}</td>
                         <td className="num">{formatAmount(row.amount, row.currency)}</td>
@@ -651,7 +694,7 @@ export function ClaimsBrowser({
                         {tab === "employee" ? (
                           <td>{(row as EmployeeClaim).claim_day || "—"}</td>
                         ) : null}
-                        {tab === "boss" ? (
+                        {isBossTab(tab) ? (
                           <td>
                             {(row as BossClaim).counter_account_code}{" "}
                             {(row as BossClaim).counter_account_name}
@@ -759,10 +802,12 @@ export function ClaimsBrowser({
                       </div>
                     </>
                   ) : null}
-                  {tab === "boss" ? (
+                  {isBossTab(tab) ? (
                     <>
                       <div className="field">
-                        <label htmlFor={`edit-boss-${editingRow.id}`}>老闆姓名</label>
+                        <label htmlFor={`edit-boss-${editingRow.id}`}>
+                          {tab === "director_ca" ? "姓名" : "老闆姓名"}
+                        </label>
                         <input
                           id={`edit-boss-${editingRow.id}`}
                           value={draft.boss_name || ""}
@@ -771,20 +816,36 @@ export function ClaimsBrowser({
                         />
                       </div>
                       <div className="field">
+                        <label htmlFor={`edit-voucher-${editingRow.id}`}>憑證號</label>
+                        <input
+                          id={`edit-voucher-${editingRow.id}`}
+                          value={(editingRow as BossClaim).voucher_no ?? ""}
+                          readOnly
+                        />
+                      </div>
+                      <div className="field">
                         <label htmlFor={`edit-counter-${editingRow.id}`}>董事帳戶</label>
-                        <select
-                          id={`edit-counter-${editingRow.id}`}
-                          value={draft.counter_account_code || DIRECTOR_COUNTER_ACCOUNTS[0].code}
-                          onChange={(e) =>
-                            setDraft({ ...draft, counter_account_code: e.target.value })
-                          }
-                        >
-                          {DIRECTOR_COUNTER_ACCOUNTS.map((account) => (
-                            <option key={account.code} value={account.code}>
-                              {account.code} {account.name}
-                            </option>
-                          ))}
-                        </select>
+                        {tab === "director_ca" ? (
+                          <input
+                            id={`edit-counter-${editingRow.id}`}
+                            value={`${DEFAULT_BOSS_COUNTER_ACCOUNT.code} ${DEFAULT_BOSS_COUNTER_ACCOUNT.name}`}
+                            readOnly
+                          />
+                        ) : (
+                          <select
+                            id={`edit-counter-${editingRow.id}`}
+                            value={draft.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code}
+                            onChange={(e) =>
+                              setDraft({ ...draft, counter_account_code: e.target.value })
+                            }
+                          >
+                            {DIRECTOR_COUNTER_ACCOUNTS.map((account) => (
+                              <option key={account.code} value={account.code}>
+                                {account.code} {account.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     </>
                   ) : null}
@@ -950,7 +1011,7 @@ export function ClaimsBrowser({
         <span className="fab-plus" aria-hidden="true">
           +
         </span>
-        新增{CLAIM_KIND_LABELS[tab]}
+        新增{TAB_LABELS[tab]}
       </Link>
     </div>
   );

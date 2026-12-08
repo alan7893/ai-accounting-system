@@ -11,6 +11,8 @@ import {
   readUploadedFile,
 } from "@/lib/document-api";
 import { enqueueLedgerBackup } from "@/lib/google-backup";
+import { DEFAULT_BOSS_COUNTER_ACCOUNT } from "@/lib/payment";
+import type { BossLedgerKind } from "@/lib/types";
 
 const schema = z.object({
   boss_name: z.string().trim().min(1, "請輸入老闆姓名。"),
@@ -25,6 +27,7 @@ const schema = z.object({
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
   extraction_status: z.enum(["manual", "extracted", "unavailable"]).optional(),
+  ledger_kind: z.enum(["reimbursement", "director_ca"]).optional(),
 });
 
 export async function GET(request: Request) {
@@ -57,6 +60,14 @@ export async function GET(request: Request) {
   const companyId = url.searchParams.get("companyId");
   const amountMin = url.searchParams.get("amountMin");
   const amountMax = url.searchParams.get("amountMax");
+  const ledgerParam = url.searchParams.get("ledgerKind");
+  let ledgerKind: BossLedgerKind | undefined;
+  if (ledgerParam) {
+    if (ledgerParam !== "reimbursement" && ledgerParam !== "director_ca") {
+      return jsonError("ledgerKind 無效。");
+    }
+    ledgerKind = ledgerParam;
+  }
 
   const claims = listBossClaims({
     companyId: companyId ? Number(companyId) : undefined,
@@ -68,6 +79,7 @@ export async function GET(request: Request) {
     paidStatus: paidStatus.value,
     sort,
     order,
+    ledgerKind,
   });
   return NextResponse.json({ claims });
 }
@@ -95,6 +107,7 @@ export async function POST(request: Request) {
     vendor_name: form.get("vendor_name"),
     description: form.get("description"),
     extraction_status: form.get("extraction_status") || "manual",
+    ledger_kind: form.get("ledger_kind") || "reimbursement",
   });
   if (!parsed.success) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");
@@ -111,9 +124,17 @@ export async function POST(request: Request) {
   const uploaded = await readUploadedFile(form);
   if (uploaded.error) return jsonError(uploaded.error, uploaded.error.includes("找不到") ? 404 : 400);
 
+  const ledger_kind = parsed.data.ledger_kind || "reimbursement";
+  const counter_account_code =
+    ledger_kind === "director_ca"
+      ? DEFAULT_BOSS_COUNTER_ACCOUNT.code
+      : parsed.data.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code;
+
   try {
     const claim = createBossClaim({
       ...parsed.data,
+      ledger_kind,
+      counter_account_code,
       document_date: documentDate.value,
       paid_at: paidAt.value,
       nature: nature.nature,

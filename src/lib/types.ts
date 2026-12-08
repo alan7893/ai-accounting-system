@@ -90,6 +90,11 @@ export type PaidStatus = "unpaid" | "paid";
 
 export type ClaimKind = "employee" | "boss" | "cheque";
 
+/** Documents-page tab; director_ca is a filtered view of boss_claims. */
+export type DocumentsTab = ClaimKind | "director_ca";
+
+export type BossLedgerKind = "reimbursement" | "director_ca";
+
 export type DocumentFilters = {
   companyId?: number;
   dateFrom?: string;
@@ -100,6 +105,7 @@ export type DocumentFilters = {
   paidStatus?: PaidStatus;
   sort?: "document_date" | "paid_at";
   order?: SortOrder;
+  ledgerKind?: BossLedgerKind;
 };
 
 /** Shared invoice/receipt fields on the three new ledgers. */
@@ -134,6 +140,8 @@ export type BossClaim = DocumentBase & {
   boss_name: string;
   counter_account_code: string | null;
   counter_account_name: string | null;
+  voucher_no: number | null;
+  ledger_kind: BossLedgerKind;
 };
 
 export type Cheque = DocumentBase & {
@@ -157,6 +165,8 @@ export type ReportRow = {
   nature: string | null;
   vendor_name: string | null;
   invoice_number: string | null;
+  voucher_no?: number | null;
+  ledger_kind?: BossLedgerKind | null;
 };
 
 export type ReportSummary = {
