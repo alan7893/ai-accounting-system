@@ -270,7 +270,11 @@ function paymentLabel(item: LedgerBackupItem): string {
       : "";
   }
   if (item.kind === "employee") return "員工 claim";
-  if (item.kind === "boss") return "老闆 claim";
+  if (item.kind === "boss") {
+    if (item.record.ledger_kind === "debit_card") return "扣賬卡";
+    if (item.record.ledger_kind === "director_ca") return "Director C/A";
+    return "老闆 claim";
+  }
   return "支票";
 }
 
