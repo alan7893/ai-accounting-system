@@ -2042,3 +2042,25 @@ table.data td {
   color: var(--danger);
   justify-self: start;
 }
+
+/* Phones: menu takes the whole bar, no logo text. */
+@media (max-width: 560px) {
+  .brand-lockup {
+    display: none;
+  }
+  .nav-scroll {
+    justify-content: space-between;
+  }
+  .nav-link {
+    padding: 0.28rem 0.55rem;
+  }
+}
+
+.pill-row .company-tab,
+.company-tabs .company-tab {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
