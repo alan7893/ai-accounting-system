@@ -37,6 +37,8 @@ export async function extractFromDocument(params: {
   absolutePath: string;
   mimeType: string;
   fileName: string;
+  /** The company picked on the form, if any. Its own account codes are used. */
+  companyId?: number | null;
 }): Promise<ExtractionResult> {
   if (!isExtractionConfigured()) {
     throw new Error("自動辨識不可用：未設定 OPENAI_API_KEY。");
@@ -49,10 +51,21 @@ export async function extractFromDocument(params: {
   }
 
   const companies = listCompanies();
-  const natures = listNatures().map((nature) => ({
+  const allNatures = listNatures().map((nature) => ({
+    company_id: nature.company_id,
     account_code: nature.account_code,
     label: nature.label,
   }));
+  // Each company has its own codes. With a company picked, only its list goes to the model;
+  // otherwise the model sees every company's list and the answer is checked again below
+  // against the company it matched.
+  const picked = params.companyId ?? null;
+  const natures =
+    picked == null
+      ? allNatures.filter(
+          (n, i) => allNatures.findIndex((m) => formatNature(m) === formatNature(n)) === i,
+        )
+      : allNatures.filter((n) => n.company_id === picked);
   const buffer = fs.readFileSync(params.absolutePath);
   const base64 = buffer.toString("base64");
   const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
@@ -91,7 +104,10 @@ export async function extractFromDocument(params: {
     throw new Error("模型回傳無法解析為 JSON。");
   }
 
-  return mapExtractionPayload(parsed, companies, natures);
+  return mapExtractionPayload(parsed, companies, natures, {
+    allNatures,
+    pickedCompanyId: picked,
+  });
 }
 
 export function buildExtractionPrompt(input: {
@@ -139,13 +155,20 @@ export function mapExtractionPayload(
   parsed: Record<string, unknown>,
   companies: Array<{ id: number }>,
   natures: Array<string | NatureChoice>,
+  scope?: { allNatures: NatureChoice[]; pickedCompanyId: number | null },
 ): ExtractionResult {
   const matchedId = toNullableNumber(parsed.matched_company_id);
   const knownIds = new Set(companies.map((company) => company.id));
+  const companyForNature =
+    matchedId !== null && knownIds.has(matchedId) ? matchedId : (scope?.pickedCompanyId ?? null);
+  const allowed =
+    scope && companyForNature !== null
+      ? scope.allNatures.filter((n) => n.company_id === companyForNature)
+      : natures;
   const nature = resolveExtractedNature({
     rawNature: toNullableString(parsed.nature),
     rawSuggestion: toNullableString(parsed.nature_suggestion),
-    allowed: natures,
+    allowed,
   });
 
   return {

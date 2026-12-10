@@ -70,7 +70,11 @@ export async function PUT(request: Request, { params }: Params) {
 
   let nature = parsed.data.nature;
   if (nature !== undefined) {
-    const decision = readNature(nature, existing.nature);
+    const decision = readNature(
+      nature,
+      existing.nature,
+      parsed.data.company_id ?? existing.company_id,
+    );
     if (!decision.ok) return jsonError(decision.error);
     nature = decision.nature;
   }

@@ -20,6 +20,7 @@ export type SortOrder = "asc" | "desc";
 
 export type Nature = {
   id: number;
+  company_id: number | null;
   account_code: string | null;
   label: string;
   created_at: string;

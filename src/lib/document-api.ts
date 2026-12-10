@@ -77,11 +77,13 @@ export function readFilterDate(
 
 export function readNature(
   submitted: string | null | undefined,
-  existing?: string | null,
+  existing: string | null | undefined,
+  companyId: number,
 ): { ok: true; nature: string | null } | { ok: false; error: string } {
+  // Each company has its own account codes, so only that company's list is allowed.
   return acceptSubmittedNature({
     submitted,
-    allowed: listNatures(),
+    allowed: listNatures(companyId),
     existing,
   });
 }

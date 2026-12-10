@@ -123,9 +123,11 @@ function formatAmount(amount: number, currency: string) {
   })}`;
 }
 
-function natureLabel(value: string | null, natures: NatureChoice[]) {
+function natureLabel(value: string | null, natures: NatureChoice[], companyId?: number | null) {
   if (!value) return "—";
-  const match = natures.find((nature) => natureKey(nature.label) === natureKey(value));
+  const same = (nature: NatureChoice) => natureKey(nature.label) === natureKey(value);
+  const match =
+    natures.find((nature) => same(nature) && nature.company_id === companyId) ?? natures.find(same);
   return match ? formatNature(match) : value;
 }
 
@@ -204,7 +206,7 @@ function filterValueForColumn(
     case "amount":
       return Number(row.amount) || 0;
     case "nature":
-      return natureLabel(row.nature, natures);
+      return natureLabel(row.nature, natures, row.company_id);
     case "vendor_name":
       return row.vendor_name;
     case "company_name":
@@ -977,7 +979,7 @@ export function ClaimsBrowser({
                         <td>{row.document_date || "—"}</td>
                         <td>{row.invoice_number || "—"}</td>
                         <td className="num">{formatAmount(row.amount, row.currency)}</td>
-                        <td>{natureLabel(row.nature, natures)}</td>
+                        <td>{natureLabel(row.nature, natures, row.company_id)}</td>
                         <td className="sheet-clip">
                           <div>{row.vendor_name || "—"}</div>
                           {row.description ? <div className="sheet-sub">{row.description}</div> : null}
@@ -1239,6 +1241,7 @@ export function ClaimsBrowser({
                       id={`edit-nature-${editingRow.id}`}
                       value={draft.nature}
                       natures={natures}
+                      companyId={draft.company_id}
                       onChange={(value) => setDraft({ ...draft, nature: value })}
                     />
                   </div>
