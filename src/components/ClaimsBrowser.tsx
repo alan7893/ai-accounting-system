@@ -52,6 +52,8 @@ type Props = {
   initialCompanyId?: string;
   /** Deep-link from Google Sheet: /?tab=boss&voucher=623 */
   initialVoucher?: number | null;
+  /** Files per company not yet tied to a voucher. */
+  looseCounts?: Record<string, number>;
 };
 
 type Draft = {
@@ -282,6 +284,7 @@ export function ClaimsBrowser({
   initialTab = "boss",
   initialCompanyId = "",
   initialVoucher = null,
+  looseCounts = {},
 }: Props) {
   const [tab, setTab] = useState<DocumentsTab>(initialTab);
   const [companyId, setCompanyId] = useState(initialCompanyId);
@@ -699,6 +702,14 @@ export function ClaimsBrowser({
               >
                 Google Sheet
               </a>
+              {looseCounts[companyId] ? (
+                <>
+                  {" · "}
+                  <Link className="file-link" href={`/files?companyId=${companyId}`}>
+                    {looseCounts[companyId]} 個檔案未對應
+                  </Link>
+                </>
+              ) : null}
             </p>
           );
         })()}
@@ -1060,6 +1071,25 @@ export function ClaimsBrowser({
                           ) : (
                             "—"
                           )}
+                          {tab === "boss" || tab === "director_ca"
+                            ? ((row as BossClaim).extra_files ?? []).map((extra, i) => (
+                                <button
+                                  key={extra.id}
+                                  type="button"
+                                  className="file-link file-extra"
+                                  title={extra.file_name || extra.file_path}
+                                  onClick={() =>
+                                    setPreview({
+                                      file_path: extra.file_path,
+                                      file_name: extra.file_name,
+                                      mime_type: extra.mime_type,
+                                    })
+                                  }
+                                >
+                                  +{i + 1}
+                                </button>
+                              ))
+                            : null}
                         </td>
                         <td>{row.has_warranty ? "有保養" : "—"}</td>
                         <td className={paid === "paid" ? "claimed-date" : "unclaimed-date"}>

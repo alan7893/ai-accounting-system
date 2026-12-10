@@ -163,6 +163,20 @@ export type BossClaim = DocumentBase & {
   /** Google Sheet row on the historical tab; null until mapped. Never invent. */
   sheet_row: number | null;
   ledger_kind: BossLedgerKind;
+  /** More files for the same voucher (e.g. a second page or a duplicate copy). */
+  extra_files?: ExtraFile[];
+};
+
+export type ExtraFile = {
+  id: number;
+  company_id: number;
+  claim_id: number | null;
+  file_path: string;
+  file_name: string | null;
+  mime_type: string | null;
+  note: string | null;
+  /** What AI read from the file: amount, document_date, vendor_name, description, nature. */
+  ai_json?: string | null;
 };
 
 export type Cheque = DocumentBase & {

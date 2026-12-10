@@ -139,6 +139,21 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_bank_lines_statement ON bank_statement_lines(statement_id);
     CREATE INDEX IF NOT EXISTS idx_bank_lines_match ON bank_statement_lines(matched_kind, matched_id);
+    CREATE TABLE IF NOT EXISTS claim_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+      claim_kind TEXT NOT NULL DEFAULT 'boss',
+      claim_id INTEGER,
+      file_path TEXT NOT NULL,
+      file_name TEXT,
+      mime_type TEXT,
+      note TEXT,
+      ai_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_claim_files_claim ON claim_files(claim_kind, claim_id);
+    CREATE INDEX IF NOT EXISTS idx_claim_files_company ON claim_files(company_id);
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT,
@@ -522,6 +537,7 @@ export function deleteCompany(id: number): { ok: true } | { ok: false; reason: s
     (db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE company_id = ?`).get(id) as { c: number }).c,
     (db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE company_id = ?`).get(id) as { c: number }).c,
     (db.prepare(`SELECT COUNT(*) AS c FROM bank_statements WHERE company_id = ?`).get(id) as { c: number }).c,
+    (db.prepare(`SELECT COUNT(*) AS c FROM claim_files WHERE company_id = ?`).get(id) as { c: number }).c,
   ];
   if (counts.some((c) => c > 0)) {
     return { ok: false, reason: "此公司仍有單據記錄，無法刪除。" };

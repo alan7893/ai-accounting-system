@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
-import { createBossClaim, listBossClaims } from "@/lib/claims-db";
+import { createBossClaim, listBossClaims, consumeLooseFile } from "@/lib/claims-db";
 import { getCompany } from "@/lib/db";
 import {
   readFilterDate,
@@ -151,6 +151,10 @@ export async function POST(request: Request) {
       mime_type: uploaded.fileMeta?.mimeType ?? null,
       extraction_status: hasFile ? parsed.data.extraction_status || "manual" : "manual",
     });
+    const looseId = Number(form.get("claim_file_id"));
+    if (Number.isInteger(looseId) && looseId > 0 && uploaded.fileMeta) {
+      consumeLooseFile(looseId, uploaded.fileMeta.relativePath);
+    }
     enqueueLedgerBackup({ kind: "boss", record: claim });
     return NextResponse.json({ claim }, { status: 201 });
   } catch (error) {
