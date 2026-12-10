@@ -63,3 +63,77 @@ export function resolvePayment(input: {
     counter_account_name: chosen.name,
   };
 }
+
+/** One account code row, as stored in a company's 性質 list. */
+export type CompanyAccountRow = {
+  company_id?: number | null;
+  account_code: string | null;
+  label: string;
+};
+
+export type CompanyCounterAccounts = {
+  bank: readonly CounterAccount[];
+  director: readonly CounterAccount[];
+  /** True when the lists came from the company's own codes, not the legacy defaults. */
+  own: boolean;
+};
+
+function isBankCode(code: string): boolean {
+  return /^2\d{3}-/.test(code);
+}
+
+function isDirectorAccount(row: { account_code: string; label: string }): boolean {
+  return /^3\d{3}-/.test(row.account_code) && /director/i.test(row.label);
+}
+
+/**
+ * Bank (2xxx) and Director C/A (3xxx "Director…") accounts from a company's own codes.
+ * A company with neither (the legacy Econ list) keeps the built-in defaults.
+ */
+export function companyCounterAccounts(
+  rows: readonly CompanyAccountRow[],
+  companyId: number | string | null | undefined,
+): CompanyCounterAccounts {
+  const id = companyId == null || companyId === "" ? null : Number(companyId);
+  const own = rows
+    .filter((row) => id != null && row.company_id === id && row.account_code)
+    .map((row) => ({ account_code: String(row.account_code).trim(), label: row.label.trim() }))
+    .sort((a, b) => a.account_code.localeCompare(b.account_code));
+  const bank = own.filter((row) => isBankCode(row.account_code)).map((row) => ({ code: row.account_code, name: row.label }));
+  const director = own
+    .filter(isDirectorAccount)
+    .map((row) => ({ code: row.account_code, name: row.label }));
+  if (!bank.length && !director.length) {
+    return { bank: BANK_COUNTER_ACCOUNTS, director: DIRECTOR_COUNTER_ACCOUNTS, own: false };
+  }
+  return {
+    bank: bank.length ? bank : BANK_COUNTER_ACCOUNTS,
+    director: director.length ? director : DIRECTOR_COUNTER_ACCOUNTS,
+    own: true,
+  };
+}
+
+/** Default Director C/A for a company: the built-in 3001-0001 when present, else the first. */
+export function defaultDirectorAccount(accounts: CompanyCounterAccounts): CounterAccount {
+  return (
+    accounts.director.find((account) => account.code === DEFAULT_BOSS_COUNTER_ACCOUNT.code) ??
+    accounts.director[0] ??
+    DEFAULT_BOSS_COUNTER_ACCOUNT
+  );
+}
+
+/** 扣賬卡 default: the company's chosen bank when it is in the list, else the first bank. */
+export function defaultDebitAccount(
+  accounts: CompanyCounterAccounts,
+  preferredCode?: string | null,
+): CounterAccount | undefined {
+  return findCounterAccount(accounts.bank, preferredCode) ?? accounts.bank[0];
+}
+
+export function findCounterAccount(
+  list: readonly CounterAccount[],
+  code: string | null | undefined,
+): CounterAccount | undefined {
+  const trimmed = code?.trim();
+  return trimmed ? list.find((account) => account.code === trimmed) : undefined;
+}

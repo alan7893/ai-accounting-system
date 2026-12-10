@@ -4,6 +4,16 @@ export type Company = {
   br_number: string | null;
   tax_id: string | null;
   notes: string | null;
+  /** Voucher prefix shown before the number, e.g. "SA" -> SA-0001. Empty = plain number (legacy). */
+  voucher_prefix: string | null;
+  /** First voucher number for this company. Null = default (1 with a prefix, 654 without). */
+  voucher_start: number | null;
+  /** Google Sheet that receives this company's backup rows. */
+  sheet_id: string | null;
+  /** Google Drive folder that receives this company's attachments. */
+  drive_folder_id: string | null;
+  /** Bank account (2xxx code) a 扣賬卡 row uses by default. */
+  debit_account_code: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -94,7 +104,8 @@ export type ClaimKind = "employee" | "boss" | "cheque";
 /** Documents-page tab; director_ca is a filtered view of boss_claims. */
 export type DocumentsTab = ClaimKind | "director_ca";
 
-export type BossLedgerKind = "reimbursement" | "director_ca";
+/** debit_card = paid straight from the company bank account (no director advance). */
+export type BossLedgerKind = "reimbursement" | "director_ca" | "debit_card";
 
 export type DocumentFilters = {
   companyId?: number;
@@ -145,6 +156,8 @@ export type BossClaim = DocumentBase & {
   counter_account_code: string | null;
   counter_account_name: string | null;
   voucher_no: number | null;
+  /** Display form of voucher_no with the company prefix, e.g. "SA-0001" or "667". */
+  voucher_label?: string | null;
   /** Google Sheet row on the historical tab; null until mapped. Never invent. */
   sheet_row: number | null;
   ledger_kind: BossLedgerKind;
@@ -172,6 +185,7 @@ export type ReportRow = {
   vendor_name: string | null;
   invoice_number: string | null;
   voucher_no?: number | null;
+  voucher_label?: string | null;
   ledger_kind?: BossLedgerKind | null;
 };
 

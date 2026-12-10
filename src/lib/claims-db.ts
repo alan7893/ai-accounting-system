@@ -1,13 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sheetRowForAlanClaimVoucher } from "@/lib/boss-sheet-links";
-import { backfillBossSheetRows, getCompany, getDb } from "@/lib/db";
+import { backfillBossSheetRows, getCompany, getDb, listNatures } from "@/lib/db";
 import { hongKongCalendar } from "@/lib/hk-period";
 import { isPaid, statusFromPaidAt } from "@/lib/paid-at";
 import {
-  BANK_COUNTER_ACCOUNTS,
-  DEFAULT_BOSS_COUNTER_ACCOUNT,
+  companyCounterAccounts,
+  defaultDebitAccount,
+  defaultDirectorAccount,
+  findCounterAccount,
   resolvePayment,
+  type CompanyCounterAccounts,
 } from "@/lib/payment";
 import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
 import type {
@@ -20,7 +23,12 @@ import type {
   ReportRow,
   ReportSummary,
 } from "@/lib/types";
-import { bossAttachmentStem, nextBossVoucherNo } from "@/lib/voucher";
+import {
+  bossAttachmentStem,
+  formatVoucherNo,
+  nextBossVoucherNo,
+  normalizeVoucherPrefix,
+} from "@/lib/voucher";
 
 const EMPLOYEE_COLUMNS = `
   e.id, e.employee_name, e.company_id, c.name AS company_name, e.amount, e.currency,
@@ -34,6 +42,7 @@ const BOSS_COLUMNS = `
   e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
   e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.sheet_row, e.ledger_kind,
+  c.voucher_prefix AS voucher_prefix,
   e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
   e.created_at, e.updated_at
@@ -125,7 +134,8 @@ function buildWhere(
     const qText = filters.q.trim();
     const nameOr = extraNameColumns.map((col) => `${alias}.${col} LIKE @q`).join(" OR ");
     const voucherOr = options?.includeVoucherNo
-      ? ` OR CAST(${alias}.voucher_no AS TEXT) LIKE @q`
+      ? ` OR CAST(${alias}.voucher_no AS TEXT) LIKE @q
+          OR (c.voucher_prefix || '-' || printf('%04d', ${alias}.voucher_no)) LIKE @q`
       : "";
     const warrantyOr = /保養/.test(qText) ? ` OR ${alias}.has_warranty = 1` : "";
     where.push(
@@ -138,17 +148,19 @@ function buildWhere(
 }
 
 function isBossLedgerKind(value: string | null | undefined): value is BossLedgerKind {
-  return value === "reimbursement" || value === "director_ca";
+  return value === "reimbursement" || value === "director_ca" || value === "debit_card";
 }
 
 function normalizeBossLedgerKind(value?: string | null): BossLedgerKind {
   return isBossLedgerKind(value) ? value : "reimbursement";
 }
 
-function presentBoss(row: BossClaim): BossClaim {
+function presentBoss(row: BossClaim & { voucher_prefix?: string | null }): BossClaim {
+  const { voucher_prefix, ...rest } = row;
   return {
-    ...presentPaid(row),
+    ...presentPaid(rest as BossClaim),
     voucher_no: row.voucher_no == null ? null : Number(row.voucher_no),
+    voucher_label: formatVoucherNo(row.voucher_no, voucher_prefix),
     sheet_row: row.sheet_row == null ? null : Number(row.sheet_row),
     ledger_kind: normalizeBossLedgerKind(row.ledger_kind),
   };
@@ -179,7 +191,10 @@ function warrantyToDb(value: boolean | null | undefined, existing?: boolean): nu
   return value ? 1 : 0;
 }
 
-function reservedPaths(db: ReturnType<typeof getDb>, exclude?: { table: string; id: number }): string[] {
+function reservedPaths(
+  db: ReturnType<typeof getDb>,
+  exclude?: { table: string; id: number },
+): string[] {
   const tables = ["entries", "employee_claims", "boss_claims", "cheques"] as const;
   const names: string[] = [];
   for (const table of tables) {
@@ -202,11 +217,10 @@ function applyClaimAttachmentRename(
   const db = getDb();
   const selectColumns =
     table === "boss_claims"
-      ? `id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type, voucher_no`
+      ? `id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type, voucher_no,
+         (SELECT voucher_prefix FROM companies WHERE companies.id = boss_claims.company_id) AS voucher_prefix`
       : `id, invoice_number, document_date, vendor_name, file_path, file_name, mime_type`;
-  const row = db
-    .prepare(`SELECT ${selectColumns} FROM ${table} WHERE id = ?`)
-    .get(id) as
+  const row = db.prepare(`SELECT ${selectColumns} FROM ${table} WHERE id = ?`).get(id) as
     | {
         id: number;
         invoice_number: string | null;
@@ -216,11 +230,13 @@ function applyClaimAttachmentRename(
         file_name: string | null;
         mime_type: string | null;
         voucher_no?: number | null;
+        voucher_prefix?: string | null;
       }
     | undefined;
   if (!row?.file_path) return;
 
-  const voucherStem = table === "boss_claims" ? bossAttachmentStem(row.voucher_no) : null;
+  const voucherStem =
+    table === "boss_claims" ? bossAttachmentStem(row.voucher_no, row.voucher_prefix) : null;
   const staged = stageAttachmentRename({
     entryId: row.id,
     invoiceNumber: voucherStem ?? row.invoice_number,
@@ -354,7 +370,10 @@ export function createEmployeeClaim(
 
 export function updateEmployeeClaim(
   id: number,
-  input: Partial<CommonWrite> & { employee_name?: string; claim_day?: string | null },
+  input: Partial<CommonWrite> & {
+    employee_name?: string;
+    claim_day?: string | null;
+  },
 ): EmployeeClaim | undefined {
   const existing = getEmployeeClaim(id);
   if (!existing) return undefined;
@@ -398,13 +417,14 @@ export function updateEmployeeClaim(
   return getEmployeeClaim(id);
 }
 
-export function setEmployeeClaimPaidAt(id: number, paidAt: string | null): EmployeeClaim | undefined {
+export function setEmployeeClaimPaidAt(
+  id: number,
+  paidAt: string | null,
+): EmployeeClaim | undefined {
   const existing = getEmployeeClaim(id);
   if (!existing) return undefined;
   getDb()
-    .prepare(
-      `UPDATE employee_claims SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`,
-    )
+    .prepare(`UPDATE employee_claims SET paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
     .run(emptyToNull(paidAt), id);
   return getEmployeeClaim(id);
 }
@@ -418,9 +438,8 @@ export function deleteEmployeeClaim(id: number): EmployeeClaim | undefined {
 }
 
 export function getEmployeeClaimDriveFileId(id: number): string | null {
-  const row = getDb()
-    .prepare(`SELECT drive_file_id FROM employee_claims WHERE id = ?`)
-    .get(id) as { drive_file_id: string | null } | undefined;
+  const row = getDb().prepare(`SELECT drive_file_id FROM employee_claims WHERE id = ?`).get(id) as
+    { drive_file_id: string | null } | undefined;
   const value = row?.drive_file_id?.trim();
   return value ? value : null;
 }
@@ -435,7 +454,10 @@ export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
   const { where, params } = buildWhere("e", filters, ["boss_name", "counter_account_name"], {
     includeVoucherNo: true,
   });
-  if (filters.ledgerKind) {
+  if (filters.ledgerKind === "reimbursement") {
+    // The 老闆 tab lists both 董事墊支 and 扣賬卡 rows.
+    where.push(`e.ledger_kind IN ('reimbursement', 'debit_card')`);
+  } else if (filters.ledgerKind) {
     where.push(`e.ledger_kind = @ledgerKind`);
     params.ledgerKind = filters.ledgerKind;
   }
@@ -461,14 +483,55 @@ export function getBossClaim(id: number): BossClaim | undefined {
   return row ? presentBoss(row) : undefined;
 }
 
-function resolveDirectorAccount(code?: string | null): {
+/** Bank + Director C/A accounts from the company's own codes (legacy defaults otherwise). */
+export function counterAccountsForCompany(
+  companyId: number | null | undefined,
+): CompanyCounterAccounts {
+  return companyCounterAccounts(companyId == null ? [] : listNatures(companyId), companyId);
+}
+
+/**
+ * Counter account for a boss-ledger row: a bank account for 扣賬卡 (debit_card),
+ * otherwise a Director C/A. Unknown codes are kept as typed, with no name.
+ */
+function resolveBossAccount(
+  kind: BossLedgerKind,
+  code: string | null | undefined,
+  companyId: number | null | undefined,
+): {
   counter_account_code: string | null;
   counter_account_name: string | null;
 } {
+  const accounts = counterAccountsForCompany(companyId);
+  if (kind === "debit_card") {
+    const bank =
+      findCounterAccount(accounts.bank, code) ??
+      (code?.trim()
+        ? undefined
+        : defaultDebitAccount(accounts, getCompany(companyId ?? 0)?.debit_account_code));
+    if (bank)
+      return {
+        counter_account_code: bank.code,
+        counter_account_name: bank.name,
+      };
+    return {
+      counter_account_code: code?.trim() || null,
+      counter_account_name: null,
+    };
+  }
   if (!code?.trim()) {
-    const def = DEFAULT_BOSS_COUNTER_ACCOUNT;
+    const def = defaultDirectorAccount(accounts);
     return { counter_account_code: def.code, counter_account_name: def.name };
   }
+  const own = findCounterAccount(accounts.director, code);
+  if (own) return { counter_account_code: own.code, counter_account_name: own.name };
+  return resolveDirectorAccount(code);
+}
+
+function resolveDirectorAccount(code: string): {
+  counter_account_code: string | null;
+  counter_account_name: string | null;
+} {
   const payment = resolvePayment({ source: "director", code });
   if (!payment.ok) {
     return { counter_account_code: code.trim(), counter_account_name: null };
@@ -479,22 +542,38 @@ function resolveDirectorAccount(code?: string | null): {
   };
 }
 
-function peekNextBossVoucherNo(db: ReturnType<typeof getDb>): number {
-  const row = db.prepare(`SELECT MAX(voucher_no) AS m FROM boss_claims`).get() as {
-    m: number | null;
-  };
-  return nextBossVoucherNo(row.m);
+/** Next voucher number inside one company's own sequence. */
+function peekNextBossVoucherNo(db: ReturnType<typeof getDb>, companyId: number): number {
+  const row = db
+    .prepare(`SELECT MAX(voucher_no) AS m FROM boss_claims WHERE company_id = ?`)
+    .get(companyId) as { m: number | null };
+  return nextBossVoucherNo(row.m, getCompany(companyId));
 }
 
-export function getBossClaimByVoucherNo(voucherNo: number): BossClaim | undefined {
+function companyHasVoucherPrefix(companyId: number): boolean {
+  return Boolean(normalizeVoucherPrefix(getCompany(companyId)?.voucher_prefix));
+}
+
+/**
+ * Find a boss-ledger row by voucher. With a prefix ("SA") only that company is searched;
+ * without one only companies that have no prefix (the legacy numeric ledger).
+ */
+export function getBossClaimByVoucherNo(
+  voucherNo: number,
+  prefix?: string | null,
+): BossClaim | undefined {
+  const p = normalizeVoucherPrefix(prefix);
   const row = getDb()
     .prepare(
       `SELECT ${BOSS_COLUMNS}
        FROM boss_claims e
        JOIN companies c ON c.id = e.company_id
-       WHERE e.voucher_no = ?`,
+       WHERE e.voucher_no = @voucherNo
+         AND ${p ? "UPPER(TRIM(c.voucher_prefix)) = @p" : "(c.voucher_prefix IS NULL OR TRIM(c.voucher_prefix) = '')"}
+       ORDER BY e.id
+       LIMIT 1`,
     )
-    .get(voucherNo) as BossClaim | undefined;
+    .get({ voucherNo, p }) as BossClaim | undefined;
   return row ? presentBoss(row) : undefined;
 }
 
@@ -514,19 +593,14 @@ export function createBossClaim(
   if (!name) throw new Error("請輸入老闆姓名。");
   const fields = commonFields(input);
   const ledger_kind = normalizeBossLedgerKind(input.ledger_kind);
-  let account =
+  const account =
     input.counter_account_name != null && input.counter_account_code != null
       ? {
           counter_account_code: emptyToNull(input.counter_account_code),
           counter_account_name: emptyToNull(input.counter_account_name),
         }
-      : resolveDirectorAccount(input.counter_account_code);
-  if (ledger_kind === "director_ca" && input.counter_account_code == null && input.counter_account_name == null) {
-    account = {
-      counter_account_code: DEFAULT_BOSS_COUNTER_ACCOUNT.code,
-      counter_account_name: DEFAULT_BOSS_COUNTER_ACCOUNT.name,
-    };
-  }
+      : resolveBossAccount(ledger_kind, input.counter_account_code, fields.company_id);
+  const legacyNumbering = !companyHasVoucherPrefix(fields.company_id);
 
   const db = getDb();
   const insertSql = `INSERT INTO boss_claims (
@@ -554,7 +628,7 @@ export function createBossClaim(
           if (!Number.isInteger(n) || n <= 0) throw new Error("憑證號無效。");
           voucher_no = n;
         } else {
-          voucher_no = peekNextBossVoucherNo(db);
+          voucher_no = peekNextBossVoucherNo(db, fields.company_id);
         }
         let sheet_row: number | null;
         if (input.sheet_row === null) {
@@ -564,7 +638,7 @@ export function createBossClaim(
           if (!Number.isInteger(n) || n <= 0) throw new Error("sheet_row 無效。");
           sheet_row = n;
         } else {
-          sheet_row = sheetRowForAlanClaimVoucher(voucher_no);
+          sheet_row = legacyNumbering ? sheetRowForAlanClaimVoucher(voucher_no) : null;
         }
         const result = db.prepare(insertSql).run({
           ...fields,
@@ -598,12 +672,17 @@ export function updateBossClaim(
     boss_name?: string;
     counter_account_code?: string | null;
     counter_account_name?: string | null;
+    ledger_kind?: BossLedgerKind | null;
   },
 ): BossClaim | undefined {
   const existing = getBossClaim(id);
   if (!existing) return undefined;
   const boss_name = input.boss_name === undefined ? existing.boss_name : input.boss_name.trim();
   if (!boss_name) throw new Error("請輸入老闆姓名。");
+  const company_id = input.company_id ?? existing.company_id;
+  const ledger_kind = input.ledger_kind
+    ? normalizeBossLedgerKind(input.ledger_kind)
+    : existing.ledger_kind;
   let account = {
     counter_account_code: existing.counter_account_code,
     counter_account_name: existing.counter_account_name,
@@ -615,11 +694,20 @@ export function updateBossClaim(
         counter_account_name: nextText(input.counter_account_name, existing.counter_account_name),
       };
     } else {
-      account = resolveDirectorAccount(input.counter_account_code);
+      account = resolveBossAccount(ledger_kind, input.counter_account_code, company_id);
     }
+  } else if (ledger_kind !== existing.ledger_kind || company_id !== existing.company_id) {
+    account = resolveBossAccount(ledger_kind, null, company_id);
   }
-  getDb()
-    .prepare(
+  const db = getDb();
+  const save = db.transaction(() => {
+    // Moving to another company takes the next number in that company's own sequence.
+    if (company_id !== existing.company_id && existing.voucher_no != null) {
+      db.prepare(
+        `UPDATE boss_claims SET voucher_no = @voucher_no, sheet_row = NULL WHERE id = @id`,
+      ).run({ id, voucher_no: peekNextBossVoucherNo(db, company_id) });
+    }
+    db.prepare(
       `UPDATE boss_claims
        SET boss_name = @boss_name,
            company_id = @company_id,
@@ -634,13 +722,14 @@ export function updateBossClaim(
            counter_account_name = @counter_account_name,
            paid_at = @paid_at,
            has_warranty = @has_warranty,
+           ledger_kind = @ledger_kind,
            updated_at = datetime('now')
        WHERE id = @id`,
-    )
-    .run({
+    ).run({
       id,
       boss_name,
-      company_id: input.company_id ?? existing.company_id,
+      ledger_kind,
+      company_id,
       amount: input.amount ?? existing.amount,
       currency: (input.currency ?? existing.currency).trim().toUpperCase(),
       document_date: nextText(input.document_date, existing.document_date),
@@ -653,6 +742,8 @@ export function updateBossClaim(
       paid_at: nextText(input.paid_at, existing.paid_at),
       has_warranty: warrantyToDb(input.has_warranty, existing.has_warranty),
     });
+  });
+  save.immediate();
   applyClaimAttachmentRename("boss_claims", id);
   return getBossClaim(id);
 }
@@ -698,9 +789,8 @@ export function deleteBossClaim(id: number): BossClaim | undefined {
 }
 
 export function getBossClaimDriveFileId(id: number): string | null {
-  const row = getDb()
-    .prepare(`SELECT drive_file_id FROM boss_claims WHERE id = ?`)
-    .get(id) as { drive_file_id: string | null } | undefined;
+  const row = getDb().prepare(`SELECT drive_file_id FROM boss_claims WHERE id = ?`).get(id) as
+    { drive_file_id: string | null } | undefined;
   const value = row?.drive_file_id?.trim();
   return value ? value : null;
 }
@@ -739,14 +829,20 @@ export function getCheque(id: number): Cheque | undefined {
   return row ? presentPaid(row) : undefined;
 }
 
-function resolveBankAccount(code?: string | null): {
+function resolveBankAccount(
+  code: string | null | undefined,
+  companyId: number | null | undefined,
+): {
   bank_account_code: string | null;
   bank_account_name: string | null;
 } {
+  const accounts = counterAccountsForCompany(companyId);
   if (!code?.trim()) {
-    const def = BANK_COUNTER_ACCOUNTS[0];
+    const def = accounts.bank[0];
     return { bank_account_code: def.code, bank_account_name: def.name };
   }
+  const own = findCounterAccount(accounts.bank, code);
+  if (own) return { bank_account_code: own.code, bank_account_name: own.name };
   const payment = resolvePayment({ source: "bank", code });
   if (!payment.ok) {
     return { bank_account_code: code.trim(), bank_account_name: null };
@@ -775,7 +871,7 @@ export function createCheque(
           bank_account_code: emptyToNull(input.bank_account_code),
           bank_account_name: emptyToNull(input.bank_account_name),
         }
-      : resolveBankAccount(input.bank_account_code);
+      : resolveBankAccount(input.bank_account_code, fields.company_id);
   const result = getDb()
     .prepare(
       `INSERT INTO cheques (
@@ -830,7 +926,10 @@ export function updateCheque(
         bank_account_name: nextText(input.bank_account_name, existing.bank_account_name),
       };
     } else {
-      account = resolveBankAccount(input.bank_account_code);
+      account = resolveBankAccount(
+        input.bank_account_code,
+        input.company_id ?? existing.company_id,
+      );
     }
   }
   getDb()
@@ -908,9 +1007,8 @@ function maybeDeleteOrphanUpload(filePath: string | null | undefined): void {
 }
 
 export function getChequeDriveFileId(id: number): string | null {
-  const row = getDb()
-    .prepare(`SELECT drive_file_id FROM cheques WHERE id = ?`)
-    .get(id) as { drive_file_id: string | null } | undefined;
+  const row = getDb().prepare(`SELECT drive_file_id FROM cheques WHERE id = ?`).get(id) as
+    { drive_file_id: string | null } | undefined;
   const value = row?.drive_file_id?.trim();
   return value ? value : null;
 }
@@ -988,7 +1086,11 @@ export function migrateEntriesToClaims(options?: {
   const dbPath = options?.dbPath ?? path.join(process.env.DATA_DIR || "data", "ledger.sqlite");
   // Prefer absolute path from open database when available via pragma.
   const resolvedPath = (
-    db.pragma("database_list") as Array<{ seq: number; name: string; file: string }>
+    db.pragma("database_list") as Array<{
+      seq: number;
+      name: string;
+      file: string;
+    }>
   ).find((item) => item.name === "main")?.file;
   const fileToBackup = resolvedPath && resolvedPath.length > 0 ? resolvedPath : dbPath;
 
@@ -1039,7 +1141,9 @@ export function migrateEntriesToClaims(options?: {
     .prepare(`SELECT * FROM entries WHERE payment_source = 'director' ORDER BY id`)
     .all() as LegacyEntryRow[];
   const banks = db
-    .prepare(`SELECT * FROM entries WHERE payment_source = 'bank' OR payment_source IS NULL OR payment_source = '' ORDER BY id`)
+    .prepare(
+      `SELECT * FROM entries WHERE payment_source = 'bank' OR payment_source IS NULL OR payment_source = '' ORDER BY id`,
+    )
     .all() as LegacyEntryRow[];
 
   const hasBossLegacy = db.prepare(
@@ -1076,7 +1180,8 @@ export function migrateEntriesToClaims(options?: {
         file_path: row.file_path,
         file_name: row.file_name,
         mime_type: row.mime_type,
-        extraction_status: (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
+        extraction_status:
+          (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
         drive_file_id: row.drive_file_id,
         legacy_entry_id: row.id,
         // Keep migrated MVP rows without historical voucher numbers.
@@ -1115,7 +1220,8 @@ export function migrateEntriesToClaims(options?: {
         file_path: row.file_path,
         file_name: row.file_name,
         mime_type: row.mime_type,
-        extraction_status: (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
+        extraction_status:
+          (row.extraction_status as EmployeeClaim["extraction_status"]) || "manual",
         drive_file_id: row.drive_file_id,
         legacy_entry_id: row.id,
       });
@@ -1169,10 +1275,7 @@ function monthBounds(month: string): { from: string; to: string } | null {
   };
 }
 
-export function buildReport(input: {
-  month: string;
-  companyId?: number | null;
-}): ReportSummary {
+export function buildReport(input: { month: string; companyId?: number | null }): ReportSummary {
   const bounds = monthBounds(input.month);
   if (!bounds) throw new Error("月份須為 YYYY-MM。");
   const filters: DocumentFilters = {
@@ -1214,6 +1317,7 @@ export function buildReport(input: {
       vendor_name: item.vendor_name,
       invoice_number: item.invoice_number,
       voucher_no: item.voucher_no,
+      voucher_label: item.voucher_label ?? null,
       ledger_kind: item.ledger_kind,
     })),
     ...cheques.map((item) => ({

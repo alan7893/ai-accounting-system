@@ -13,11 +13,10 @@ import {
   readUploadedFile,
 } from "@/lib/document-api";
 import { enqueueLedgerBackup } from "@/lib/google-backup";
-import { DEFAULT_BOSS_COUNTER_ACCOUNT } from "@/lib/payment";
 import type { BossLedgerKind } from "@/lib/types";
 
 const schema = z.object({
-  boss_name: z.string().trim().min(1, "請輸入老闆姓名。"),
+  boss_name: z.string().trim().optional().nullable(),
   company_id: z.coerce.number().int().positive(),
   amount: z.coerce.number().finite(),
   currency: z.string().trim().min(1).default("HKD"),
@@ -29,7 +28,7 @@ const schema = z.object({
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
   extraction_status: z.enum(["manual", "extracted", "unavailable"]).optional(),
-  ledger_kind: z.enum(["reimbursement", "director_ca"]).optional(),
+  ledger_kind: z.enum(["reimbursement", "director_ca", "debit_card"]).optional(),
 });
 
 export async function GET(request: Request) {
@@ -65,7 +64,7 @@ export async function GET(request: Request) {
   const ledgerParam = url.searchParams.get("ledgerKind");
   let ledgerKind: BossLedgerKind | undefined;
   if (ledgerParam) {
-    if (ledgerParam !== "reimbursement" && ledgerParam !== "director_ca") {
+    if (ledgerParam !== "reimbursement" && ledgerParam !== "director_ca" && ledgerParam !== "debit_card") {
       return jsonError("ledgerKind 無效。");
     }
     ledgerKind = ledgerParam;
@@ -130,16 +129,17 @@ export async function POST(request: Request) {
   if (uploaded.error) return jsonError(uploaded.error, uploaded.error.includes("找不到") ? 404 : 400);
 
   const ledger_kind = parsed.data.ledger_kind || "reimbursement";
-  const counter_account_code =
-    ledger_kind === "director_ca"
-      ? DEFAULT_BOSS_COUNTER_ACCOUNT.code
-      : parsed.data.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code;
+  // 扣賬卡 has no person behind it; the bank statement is the record.
+  const boss_name = parsed.data.boss_name?.trim() || (ledger_kind === "debit_card" ? "扣賬卡" : "");
+  if (!boss_name) return jsonError("請輸入老闆姓名。");
+  const counter_account_code = parsed.data.counter_account_code || null;
   const hasFile = Boolean(uploaded.fileMeta?.relativePath);
   const has_warranty = hasFile ? readHasWarrantyFlag(form.get("has_warranty")) : false;
 
   try {
     const claim = createBossClaim({
       ...parsed.data,
+      boss_name,
       ledger_kind,
       counter_account_code,
       document_date: documentDate.value,

@@ -13,9 +13,11 @@ import {
 import { invoiceDateRange, hongKongCalendar, type InvoicePeriod } from "@/lib/hk-period";
 import { formatNature, natureKey, type NatureChoice } from "@/lib/nature";
 import {
-  BANK_COUNTER_ACCOUNTS,
-  DEFAULT_BOSS_COUNTER_ACCOUNT,
-  DIRECTOR_COUNTER_ACCOUNTS,
+  companyCounterAccounts,
+  defaultDebitAccount,
+  defaultDirectorAccount,
+  findCounterAccount,
+  type CompanyCounterAccounts,
 } from "@/lib/payment";
 import { statusFromPaidAt } from "@/lib/paid-at";
 import {
@@ -31,6 +33,7 @@ import {
 } from "@/lib/table-columns";
 import type {
   BossClaim,
+  BossLedgerKind,
   Cheque,
   Company,
   DocumentsTab,
@@ -65,6 +68,7 @@ type Draft = {
   claim_day?: string;
   boss_name?: string;
   counter_account_code?: string;
+  ledger_kind?: BossLedgerKind;
   writer_name?: string;
   cheque_number?: string;
   cheque_date?: string;
@@ -159,7 +163,8 @@ function draftFromRow(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque
     return {
       ...base,
       boss_name: b.boss_name,
-      counter_account_code: b.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code,
+      counter_account_code: b.counter_account_code || "",
+      ledger_kind: b.ledger_kind,
     };
   }
   const c = row as Cheque;
@@ -168,8 +173,15 @@ function draftFromRow(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque
     writer_name: c.writer_name,
     cheque_number: c.cheque_number || "",
     cheque_date: c.cheque_date || "",
-    bank_account_code: c.bank_account_code || BANK_COUNTER_ACCOUNTS[0].code,
+    bank_account_code: c.bank_account_code || "",
   };
+}
+
+function accountsFor(natures: NatureChoice[], companyId: string | number | null | undefined): CompanyCounterAccounts {
+  return companyCounterAccounts(
+    natures.map((n) => ({ company_id: n.company_id ?? null, account_code: n.account_code ?? null, label: n.label })),
+    companyId,
+  );
 }
 
 function newHref(tab: DocumentsTab, companyId: string) {
@@ -198,7 +210,9 @@ function filterValueForColumn(
     case "name":
       return personLabel(tab, row);
     case "voucher_no":
-      return isBossTab(tab) ? ((row as BossClaim).voucher_no ?? null) : null;
+      return isBossTab(tab)
+        ? ((row as BossClaim).voucher_label ?? (row as BossClaim).voucher_no ?? null)
+        : null;
     case "document_date":
       return row.document_date;
     case "invoice_number":
@@ -237,6 +251,7 @@ function sortValueForColumn(
   natures: NatureChoice[],
 ): string | number | null | boolean {
   if (column === "paid_at") return row.paid_at;
+  if (column === "voucher_no") return isBossTab(tab) ? ((row as BossClaim).voucher_no ?? null) : null;
   return filterValueForColumn(tab, row, column, natures);
 }
 
@@ -559,11 +574,23 @@ export function ClaimsBrowser({
         body.employee_name = draft.employee_name;
         body.claim_day = draft.claim_day;
       } else if (isBossTab(tab)) {
+        const accounts = accountsFor(natures, draft.company_id);
         body.boss_name = draft.boss_name;
-        body.counter_account_code =
-          tab === "director_ca"
-            ? DEFAULT_BOSS_COUNTER_ACCOUNT.code
-            : draft.counter_account_code;
+        if (tab === "director_ca") {
+          body.counter_account_code = defaultDirectorAccount(accounts).code;
+        } else {
+          const debit = draft.ledger_kind === "debit_card";
+          const list = debit ? accounts.bank : accounts.director;
+          body.ledger_kind = debit ? "debit_card" : "reimbursement";
+          body.counter_account_code =
+            findCounterAccount(list, draft.counter_account_code)?.code ??
+            (debit
+              ? defaultDebitAccount(
+                  accounts,
+                  companies.find((company) => company.id === Number(draft.company_id))?.debit_account_code,
+                )?.code
+              : defaultDirectorAccount(accounts).code);
+        }
       } else {
         body.writer_name = draft.writer_name;
         body.cheque_number = draft.cheque_number;
@@ -658,7 +685,24 @@ export function ClaimsBrowser({
             </button>
           ))}
         </div>
-        {tab === "boss" ? (
+        {(() => {
+          const selected = companies.find((company) => String(company.id) === companyId);
+          if (!selected?.sheet_id) return null;
+          return (
+            <p className="field-note" style={{ marginTop: "0.65rem" }}>
+              <a
+                className="file-link"
+                href={`https://docs.google.com/spreadsheets/d/${selected.sheet_id}/edit`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Google Sheet
+              </a>
+            </p>
+          );
+        })()}
+        {tab === "boss" &&
+        !companies.find((company) => String(company.id) === companyId)?.voucher_prefix ? (
           <p className="field-note" style={{ marginTop: "0.65rem" }}>
             對照舊表：
             <a
@@ -961,7 +1005,7 @@ export function ClaimsBrowser({
                         {isBossTab(tab) ? (
                           <td>
                             <div className="voucher-cell">
-                              <span>{bossRow?.voucher_no ?? "—"}</span>
+                              <span>{bossRow?.voucher_label ?? bossRow?.voucher_no ?? "—"}</span>
                               {sheetHref ? (
                                 <a
                                   className="file-link"
@@ -1110,31 +1154,63 @@ export function ClaimsBrowser({
                           required
                         />
                       </div>
+                      {tab === "boss" ? (
+                        <div className="field">
+                          <label htmlFor={`edit-pay-${editingRow.id}`}>支付</label>
+                          <select
+                            id={`edit-pay-${editingRow.id}`}
+                            value={draft.ledger_kind === "debit_card" ? "debit_card" : "reimbursement"}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                ledger_kind: e.target.value === "debit_card" ? "debit_card" : "reimbursement",
+                                counter_account_code: "",
+                              })
+                            }
+                          >
+                            <option value="reimbursement">董事墊支</option>
+                            <option value="debit_card">扣賬卡</option>
+                          </select>
+                        </div>
+                      ) : null}
                       <div className="field">
                         <label htmlFor={`edit-voucher-${editingRow.id}`}>憑證號</label>
                         <input
                           id={`edit-voucher-${editingRow.id}`}
-                          value={(editingRow as BossClaim).voucher_no ?? ""}
+                          value={(editingRow as BossClaim).voucher_label ?? (editingRow as BossClaim).voucher_no ?? ""}
                           readOnly
                         />
                       </div>
                       <div className="field">
-                        <label htmlFor={`edit-counter-${editingRow.id}`}>董事帳戶</label>
+                        <label htmlFor={`edit-counter-${editingRow.id}`}>
+                          {draft.ledger_kind === "debit_card" ? "銀行" : "董事帳戶"}
+                        </label>
                         {tab === "director_ca" ? (
                           <input
                             id={`edit-counter-${editingRow.id}`}
-                            value={`${DEFAULT_BOSS_COUNTER_ACCOUNT.code} ${DEFAULT_BOSS_COUNTER_ACCOUNT.name}`}
+                            value={(() => {
+                              const def = defaultDirectorAccount(accountsFor(natures, draft.company_id));
+                              return `${def.code} ${def.name}`;
+                            })()}
                             readOnly
                           />
                         ) : (
                           <select
                             id={`edit-counter-${editingRow.id}`}
-                            value={draft.counter_account_code || DEFAULT_BOSS_COUNTER_ACCOUNT.code}
+                            value={draft.counter_account_code || ""}
                             onChange={(e) =>
                               setDraft({ ...draft, counter_account_code: e.target.value })
                             }
                           >
-                            {DIRECTOR_COUNTER_ACCOUNTS.map((account) => (
+                            {(() => {
+                              const accounts = accountsFor(natures, draft.company_id);
+                              const list =
+                                draft.ledger_kind === "debit_card" ? accounts.bank : accounts.director;
+                              const current = draft.counter_account_code || "";
+                              return current && !findCounterAccount(list, current)
+                                ? [{ code: current, name: "（舊）" }, ...list]
+                                : list;
+                            })().map((account) => (
                               <option key={account.code} value={account.code}>
                                 {account.code} {account.name}
                               </option>
@@ -1159,12 +1235,18 @@ export function ClaimsBrowser({
                         <label htmlFor={`edit-bank-${editingRow.id}`}>銀行帳戶</label>
                         <select
                           id={`edit-bank-${editingRow.id}`}
-                          value={draft.bank_account_code || BANK_COUNTER_ACCOUNTS[0].code}
+                          value={draft.bank_account_code || ""}
                           onChange={(e) =>
                             setDraft({ ...draft, bank_account_code: e.target.value })
                           }
                         >
-                          {BANK_COUNTER_ACCOUNTS.map((account) => (
+                          {(() => {
+                            const list = accountsFor(natures, draft.company_id).bank;
+                            const current = draft.bank_account_code || "";
+                            return current && !findCounterAccount(list, current)
+                              ? [{ code: current, name: "（舊）" }, ...list]
+                              : list;
+                          })().map((account) => (
                             <option key={account.code} value={account.code}>
                               {account.code} {account.name}
                             </option>

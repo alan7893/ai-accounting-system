@@ -94,7 +94,7 @@ export const DOCUMENT_TABLE_COLUMNS: TableColumnDef[] = [
   },
   {
     id: "counter_account",
-    label: "董事帳戶",
+    label: "支付帳戶",
     valueType: "text",
     filterControl: "select",
     tabs: ["boss", "director_ca"],

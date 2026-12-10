@@ -221,7 +221,7 @@ export function ReportsView({ companies, initialMonth, initialCompanyId }: Props
                           : CLAIM_KIND_LABELS[row.kind]}
                       </td>
                       <td>{row.name}</td>
-                      <td>{row.voucher_no ?? "—"}</td>
+                      <td>{row.voucher_label ?? row.voucher_no ?? "—"}</td>
                       <td>{row.company_name}</td>
                       <td>{row.document_date || "—"}</td>
                       <td className="num">

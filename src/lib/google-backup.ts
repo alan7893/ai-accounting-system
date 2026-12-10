@@ -10,11 +10,12 @@ import {
   setChequeDriveFileId,
   setEmployeeClaimDriveFileId,
 } from "@/lib/claims-db";
-import { getEntryDriveFileId, setEntryDriveFileId } from "@/lib/db";
+import { getCompany, getEntryDriveFileId, setEntryDriveFileId } from "@/lib/db";
 import { GOOGLE_BACKUP_SCOPES, redactGoogleSecrets } from "@/lib/google-oauth";
 import { PAYMENT_SOURCE_LABELS } from "@/lib/payment";
 import { resolveUploadPath } from "@/lib/storage";
-import type { BossClaim, Cheque, EmployeeClaim, Entry } from "@/lib/types";
+import type { BossClaim, Cheque, Company, EmployeeClaim, Entry } from "@/lib/types";
+import { normalizeVoucherPrefix } from "@/lib/voucher";
 
 /**
  * Optional Drive upload + Sheets row backup.
@@ -56,6 +57,7 @@ export const SHEET_HEADERS = [
   "說明",
   "相片連結",
   "更新時間",
+  "憑證號",
 ] as const;
 
 export type SheetHeader = (typeof SHEET_HEADERS)[number];
@@ -158,7 +160,39 @@ type SyncDeps = {
   rememberDriveFileId?: (entryId: number, fileId: string) => void;
   now?: Date;
   log?: (message: string) => void;
+  /** Company lookup for the per-company sheet; defaults to the DB unless config is injected. */
+  lookupCompany?: (companyId: number) => Company | undefined;
 };
+
+export type CompanyBackupTarget =
+  | { ok: true; spreadsheetId: string; folderId: string }
+  | { ok: false; reason: string };
+
+/**
+ * Each company writes to its own Google Sheet (companies.sheet_id) and Drive folder.
+ * A company with a voucher prefix but no sheet is skipped, so its rows never land in
+ * another company's sheet. The legacy company (no prefix, no sheet) keeps the env sheet.
+ */
+export function companyBackupTarget(
+  config: { spreadsheetId: string; folderId: string },
+  company: Pick<Company, "name" | "voucher_prefix" | "sheet_id" | "drive_folder_id"> | undefined,
+): CompanyBackupTarget {
+  const sheet = company?.sheet_id?.trim();
+  const folder = company?.drive_folder_id?.trim();
+  if (sheet) return { ok: true, spreadsheetId: sheet, folderId: folder || config.folderId };
+  if (company && normalizeVoucherPrefix(company.voucher_prefix)) {
+    return { ok: false, reason: `Google backup skipped: ${company.name} has no Google Sheet set.` };
+  }
+  return { ok: true, spreadsheetId: config.spreadsheetId, folderId: folder || config.folderId };
+}
+
+function safeGetCompany(companyId: number): Company | undefined {
+  try {
+    return getCompany(companyId);
+  } catch {
+    return undefined;
+  }
+}
 
 export function describeGoogleBackupConfig(env: EnvLike): BackupConfig {
   const resources = {
@@ -295,6 +329,10 @@ export function ledgerToSheetCells(
     說明: cellText(record.description),
     相片連結: cellText(input.photoLink),
     更新時間: input.updatedAt,
+    憑證號:
+      item.kind === "boss"
+        ? (item.record.voucher_label ?? (item.record.voucher_no == null ? "" : String(item.record.voucher_no)))
+        : "",
   };
 }
 
@@ -337,11 +375,24 @@ export async function syncLedgerBackup(
   deps: SyncDeps = {},
 ): Promise<BackupSyncResult> {
   const log = deps.log ?? defaultLog;
-  const config = deps.config ?? describeGoogleBackupConfig(deps.env ?? process.env);
-  if (!config.configured) {
-    log(config.reason);
-    return { status: "skipped", reason: config.reason };
+  const baseConfig = deps.config ?? describeGoogleBackupConfig(deps.env ?? process.env);
+  if (!baseConfig.configured) {
+    log(baseConfig.reason);
+    return { status: "skipped", reason: baseConfig.reason };
   }
+  const lookup = deps.lookupCompany ?? (deps.config ? () => undefined : safeGetCompany);
+  const target = companyBackupTarget(baseConfig, lookup(item.record.company_id));
+  if (!target.ok) {
+    log(target.reason);
+    return { status: "skipped", reason: target.reason };
+  }
+  const config = {
+    ...baseConfig,
+    spreadsheetId: target.spreadsheetId,
+    folderId: target.folderId,
+    // GOOGLE_SHEETS_TAB names a tab in the default sheet only; company sheets use their first tab.
+    sheetTab: target.spreadsheetId === baseConfig.spreadsheetId ? baseConfig.sheetTab : null,
+  };
 
   try {
     const updatedAt = formatHongKongTimestamp(deps.now ?? new Date());

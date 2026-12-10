@@ -1,18 +1,25 @@
 "use client";
 
 import { FormEvent, useMemo, useState } from "react";
-import type { Company } from "@/lib/types";
+import { companyCounterAccounts } from "@/lib/payment";
+import type { Company, Nature } from "@/lib/types";
 
 type Props = {
   initialCompanies: Company[];
+  natures?: Nature[];
 };
 
-export function CompaniesManager({ initialCompanies }: Props) {
+export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
   const [companies, setCompanies] = useState(initialCompanies);
   const [name, setName] = useState("");
   const [br, setBr] = useState("");
   const [taxId, setTaxId] = useState("");
   const [notes, setNotes] = useState("");
+  const [prefix, setPrefix] = useState("");
+  const [voucherStart, setVoucherStart] = useState("");
+  const [sheet, setSheet] = useState("");
+  const [folder, setFolder] = useState("");
+  const [debitCode, setDebitCode] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +36,11 @@ export function CompaniesManager({ initialCompanies }: Props) {
     setBr("");
     setTaxId("");
     setNotes("");
+    setPrefix("");
+    setVoucherStart("");
+    setSheet("");
+    setFolder("");
+    setDebitCode("");
   }
 
   function startEdit(company: Company) {
@@ -37,6 +49,11 @@ export function CompaniesManager({ initialCompanies }: Props) {
     setBr(company.br_number || "");
     setTaxId(company.tax_id || "");
     setNotes(company.notes || "");
+    setPrefix(company.voucher_prefix || "");
+    setVoucherStart(company.voucher_start ? String(company.voucher_start) : "");
+    setSheet(company.sheet_id || "");
+    setFolder(company.drive_folder_id || "");
+    setDebitCode(company.debit_account_code || "");
     setMessage(null);
     setError(null);
   }
@@ -58,6 +75,11 @@ export function CompaniesManager({ initialCompanies }: Props) {
         br_number: br,
         tax_id: taxId,
         notes,
+        voucher_prefix: prefix,
+        voucher_start: voucherStart.trim() ? Number(voucherStart) : null,
+        sheet_id: sheet,
+        drive_folder_id: folder,
+        debit_account_code: debitCode,
       };
       const res = await fetch(
         editingId ? `/api/companies/${editingId}` : "/api/companies",
@@ -119,6 +141,48 @@ export function CompaniesManager({ initialCompanies }: Props) {
             <label htmlFor="tax">稅務編號 / Tax ID</label>
             <input id="tax" value={taxId} onChange={(e) => setTaxId(e.target.value)} />
           </div>
+          <div className="field">
+            <label htmlFor="prefix">憑證前綴</label>
+            <input
+              id="prefix"
+              value={prefix}
+              onChange={(e) => setPrefix(e.target.value.toUpperCase())}
+              placeholder="SA"
+              maxLength={8}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="vstart">憑證起始號</label>
+            <input
+              id="vstart"
+              type="number"
+              min={1}
+              value={voucherStart}
+              onChange={(e) => setVoucherStart(e.target.value)}
+              placeholder={prefix.trim() ? "1" : "654"}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="sheet">Google Sheet</label>
+            <input id="sheet" value={sheet} onChange={(e) => setSheet(e.target.value)} placeholder="連結" />
+          </div>
+          <div className="field">
+            <label htmlFor="folder">Drive 資料夾</label>
+            <input id="folder" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="連結" />
+          </div>
+          {editingId ? (
+            <div className="field">
+              <label htmlFor="debit">扣賬卡銀行</label>
+              <select id="debit" value={debitCode} onChange={(e) => setDebitCode(e.target.value)}>
+                <option value="">—</option>
+                {companyCounterAccounts(natures, editingId).bank.map((account) => (
+                  <option key={account.code} value={account.code}>
+                    {account.code} {account.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="field" style={{ gridColumn: "1 / -1" }}>
             <label htmlFor="notes">備註</label>
             <textarea id="notes" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -152,6 +216,8 @@ export function CompaniesManager({ initialCompanies }: Props) {
                   <th>名稱</th>
                   <th className="hide-sm">BR</th>
                   <th className="hide-sm">稅務編號</th>
+                  <th>憑證</th>
+                  <th>Sheet</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -168,6 +234,22 @@ export function CompaniesManager({ initialCompanies }: Props) {
                     </td>
                     <td className="hide-sm">{company.br_number || "—"}</td>
                     <td className="hide-sm">{company.tax_id || "—"}</td>
+                    <td>{company.voucher_prefix ? `${company.voucher_prefix}-0001` : "654…"}</td>
+                    <td>
+                      {company.sheet_id ? (
+                        <a
+                          href={`https://docs.google.com/spreadsheets/d/${company.sheet_id}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          開啟
+                        </a>
+                      ) : company.voucher_prefix ? (
+                        <span className="status-badge is-open">未設定</span>
+                      ) : (
+                        "預設"
+                      )}
+                    </td>
                     <td>
                       <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                         <button className="btn btn-secondary" type="button" onClick={() => startEdit(company)}>
