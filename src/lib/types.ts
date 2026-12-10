@@ -14,6 +14,8 @@ export type Company = {
   drive_folder_id: string | null;
   /** Bank account (2xxx code) a 扣賬卡 row uses by default. */
   debit_account_code: string | null;
+  /** Next voucher this company will get, e.g. "SA-0003" (list views only). */
+  next_voucher_label?: string | null;
   created_at: string;
   updated_at: string;
 };

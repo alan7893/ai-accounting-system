@@ -38,7 +38,7 @@ export function LoginForm() {
   return (
     <form onSubmit={onSubmit} style={{ display: "grid", gap: "1rem" }}>
       <div className="field">
-        <label htmlFor="password">存取密碼</label>
+        <label htmlFor="password">密碼</label>
         <input
           id="password"
           type="password"
@@ -46,7 +46,7 @@ export function LoginForm() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
-          placeholder="請輸入 APP_PASSWORD"
+          placeholder=""
         />
       </div>
       {error ? <div className="banner err">{error}</div> : null}

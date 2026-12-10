@@ -1,5 +1,5 @@
 import { ClaimComposer } from "@/components/ClaimComposer";
-import { listCompanies, listNatures } from "@/lib/db";
+import { getAutoExtract, listCompanies, listNatures } from "@/lib/db";
 import { getExtractionStatus } from "@/lib/extract";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,7 @@ export default async function NewEmployeeClaimPage({
           上傳收據或發票，填寫員工姓名與報銷日（相片拍攝日，香港時間）。已付日期留空代表未付。
         </p>
         <ClaimComposer
+          autoExtract={getAutoExtract()}
           mode="employee"
           companies={companies}
           natures={natures}

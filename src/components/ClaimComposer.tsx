@@ -22,6 +22,8 @@ type Props = {
   extractionAvailable: boolean;
   extractionReason?: string;
   initialCompanyId?: string;
+  /** Run recognition right after a file is picked (設定 → 上載後自動辨識). */
+  autoExtract?: boolean;
 };
 
 type StoredFile = {
@@ -53,7 +55,9 @@ export function ClaimComposer({
   extractionAvailable,
   extractionReason,
   initialCompanyId = "",
+  autoExtract = false,
 }: Props) {
+  const galleryInputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const claimDaySourceRef = useRef<ClaimDaySource>("empty");
@@ -158,6 +162,7 @@ export function ClaimComposer({
     setHasWarranty(false);
     setPreviewUrl(next && next.type.startsWith("image/") ? URL.createObjectURL(next) : null);
     if (next && mode === "employee") void loadClaimDay(next);
+    if (next && autoExtract && extractionAvailable) void runExtract(next);
   }
 
   const hasDocument = Boolean(file || storedFile);
@@ -192,8 +197,8 @@ export function ClaimComposer({
     }
   }
 
-  async function runExtract() {
-    if (!file) {
+  async function runExtract(target: File | null = file) {
+    if (!target) {
       setError("請先選擇收據或發票檔案。");
       return;
     }
@@ -209,7 +214,7 @@ export function ClaimComposer({
     setNatureWarning(null);
     try {
       const form = new FormData();
-      form.append("file", file);
+      form.append("file", target);
       if (companyId) form.append("company_id", companyId);
       const res = await fetch("/api/extract", { method: "POST", body: form });
       const data = (await res.json()) as {
@@ -371,10 +376,10 @@ export function ClaimComposer({
 
       {!extractionAvailable ? (
         <div className="banner warn">
-          {extractionReason || "自動辨識不可用。仍可手動填寫並儲存。"}
+          {extractionReason || "自動辨識不可用。"}
         </div>
       ) : (
-        <div className="banner ok">已啟用自動辨識（圖片）。儲存前請務必核對欄位。</div>
+        null
       )}
 
       <div
@@ -390,29 +395,30 @@ export function ClaimComposer({
           const dropped = e.dataTransfer.files?.[0];
           if (dropped) assignFile(dropped);
         }}
-        onClick={() => fileInputRef.current?.click()}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
-        }}
       >
-        <p style={{ margin: 0, fontFamily: "var(--font-display), serif", fontSize: "1.2rem" }}>
-          拍照或上傳收據／發票（可選）
+        <div className="upload-actions">
+          <button type="button" className="btn btn-primary upload-btn" onClick={() => fileInputRef.current?.click()}>
+            拍照
+          </button>
+          <button type="button" className="btn btn-secondary upload-btn" onClick={() => galleryInputRef.current?.click()}>
+            相簿／檔案
+          </button>
+        </div>
+        <p className="upload-note">
+          {file ? file.name : extracting ? "辨識中…" : "可選"}
         </p>
-        <p style={{ margin: "0.45rem 0 0", color: "var(--muted)" }}>
-          支援手機相機、相簿與桌面拖放（JPEG／PNG／WebP／HEIC／PDF）。沒有收據也可直接填金額儲存。
-        </p>
-        {file ? (
-          <p style={{ margin: "0.8rem 0 0", color: "var(--brand-deep)" }}>
-            已選擇：{file.name}
-          </p>
-        ) : null}
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,application/pdf,.heic,.heif"
+          accept="image/*"
           capture="environment"
+          hidden
+          onChange={(e) => assignFile(e.target.files?.[0] || null)}
+        />
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*,application/pdf,.heic,.heif"
           hidden
           onChange={(e) => assignFile(e.target.files?.[0] || null)}
         />
@@ -434,11 +440,12 @@ export function ClaimComposer({
         />
       ) : null}
 
+      {file || storedFile ? (
       <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
         <button
           type="button"
           className="btn btn-secondary"
-          onClick={runExtract}
+          onClick={() => void runExtract()}
           disabled={!file || extracting || !extractionAvailable}
         >
           {extracting ? "辨識中…" : "自動辨識"}
@@ -449,11 +456,13 @@ export function ClaimComposer({
           onClick={() => {
             assignFile(null);
             if (fileInputRef.current) fileInputRef.current.value = "";
+            if (galleryInputRef.current) galleryInputRef.current.value = "";
           }}
         >
           清除檔案
         </button>
       </div>
+      ) : null}
 
       {hasDocument ? (
         <label
@@ -740,9 +749,11 @@ export function ClaimComposer({
         </div>
       </div>
 
-      <button className="btn btn-primary" type="submit" disabled={!canSave || saving}>
-        {saving ? "儲存中…" : "核對完成，儲存"}
-      </button>
+      <div className="save-bar">
+        <button className="btn btn-primary" type="submit" disabled={!canSave || saving}>
+          {saving ? "儲存中…" : "儲存"}
+        </button>
+      </div>
     </form>
   );
 }

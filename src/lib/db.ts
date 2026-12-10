@@ -7,7 +7,7 @@ import { EXPENSE_NATURES } from "@/lib/expense-natures";
 import { cleanAccountCode, natureKey } from "@/lib/nature";
 import { ensureDataDirs, getDbPath } from "@/lib/paths";
 import { resolvePayment } from "@/lib/payment";
-import { normalizeVoucherPrefix } from "@/lib/voucher";
+import { formatVoucherNo, nextBossVoucherNo, normalizeVoucherPrefix } from "@/lib/voucher";
 import { hongKongDateFromTimestamp, statusFromReimbursementDate } from "@/lib/reimbursement";
 import { matchesTextAndAmount } from "@/lib/search";
 import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
@@ -106,6 +106,45 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "companies", "sheet_id", "sheet_id TEXT");
   ensureColumn(db, "companies", "drive_folder_id", "drive_folder_id TEXT");
   ensureColumn(db, "companies", "debit_account_code", "debit_account_code TEXT");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS bank_statements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+      account_code TEXT,
+      account_name TEXT,
+      period TEXT,
+      file_path TEXT,
+      file_name TEXT,
+      mime_type TEXT,
+      status TEXT NOT NULL DEFAULT 'uploaded',
+      error TEXT,
+      read_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_bank_statements_company ON bank_statements(company_id);
+    CREATE TABLE IF NOT EXISTS bank_statement_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      statement_id INTEGER NOT NULL REFERENCES bank_statements(id) ON DELETE CASCADE,
+      line_no INTEGER NOT NULL,
+      txn_date TEXT,
+      description TEXT,
+      amount REAL NOT NULL,
+      balance REAL,
+      status TEXT NOT NULL DEFAULT 'unmatched',
+      matched_kind TEXT,
+      matched_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_bank_lines_statement ON bank_statement_lines(statement_id);
+    CREATE INDEX IF NOT EXISTS idx_bank_lines_match ON bank_statement_lines(matched_kind, matched_id);
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
   ensureClaimTables(db);
   migrateNaturesPerCompany(db);
   backfillReimbursementDates(db);
@@ -356,13 +395,27 @@ export function getDb(): Database.Database {
 }
 
 export function listCompanies(): Company[] {
-  return getDb()
+  const db = getDb();
+  const maxByCompany = new Map(
+    (db.prepare(`SELECT company_id, MAX(voucher_no) AS m FROM boss_claims GROUP BY company_id`).all() as Array<{
+      company_id: number;
+      m: number | null;
+    }>).map((row) => [row.company_id, row.m]),
+  );
+  const rows = db
     .prepare(
       `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
        FROM companies
        ORDER BY name COLLATE NOCASE ASC`,
     )
     .all() as Company[];
+  return rows.map((company) => ({
+    ...company,
+    next_voucher_label: formatVoucherNo(
+      nextBossVoucherNo(maxByCompany.get(company.id), company),
+      company.voucher_prefix,
+    ),
+  }));
 }
 
 export function getCompany(id: number): Company | undefined {
@@ -468,6 +521,7 @@ export function deleteCompany(id: number): { ok: true } | { ok: false; reason: s
       .c,
     (db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE company_id = ?`).get(id) as { c: number }).c,
     (db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE company_id = ?`).get(id) as { c: number }).c,
+    (db.prepare(`SELECT COUNT(*) AS c FROM bank_statements WHERE company_id = ?`).get(id) as { c: number }).c,
   ];
   if (counts.some((c) => c > 0)) {
     return { ok: false, reason: "此公司仍有單據記錄，無法刪除。" };
@@ -1055,4 +1109,25 @@ function emptyToNull(value?: string | null): string | null {
   if (value === undefined || value === null) return null;
   const trimmed = value.trim();
   return trimmed.length ? trimmed : null;
+}
+
+export function getSetting(key: string): string | null {
+  const row = getDb().prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
+    | { value: string | null }
+    | undefined;
+  return row?.value ?? null;
+}
+
+export function setSetting(key: string, value: string | null): void {
+  getDb()
+    .prepare(
+      `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    )
+    .run(key, value);
+}
+
+/** Run receipt recognition as soon as a file is picked. On unless turned off in 設定. */
+export function getAutoExtract(): boolean {
+  return getSetting("auto_extract") !== "0";
 }

@@ -1,5 +1,5 @@
 import { ClaimComposer } from "@/components/ClaimComposer";
-import { listCompanies, listNatures } from "@/lib/db";
+import { getAutoExtract, listCompanies, listNatures } from "@/lib/db";
 import { getExtractionStatus } from "@/lib/extract";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,7 @@ export default async function NewDirectorCaPage({
           已付日期留空 = 未付。
         </p>
         <ClaimComposer
+          autoExtract={getAutoExtract()}
           mode="director_ca"
           companies={companies}
           natures={natures}
