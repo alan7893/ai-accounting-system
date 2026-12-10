@@ -421,7 +421,17 @@ export function ClaimComposer({
           </button>
         </div>
         <p className="upload-note">
-          {file ? file.name : extracting ? "辨識中…" : "可選"}
+          {extracting ? (
+            "辨識中…"
+          ) : file ? (
+            file.name
+          ) : storedFile ? (
+            <a href={`/api/files/${encodeURIComponent(storedFile.path)}`} target="_blank" rel="noreferrer">
+              📎 {storedFile.name}
+            </a>
+          ) : (
+            "可選"
+          )}
         </p>
         <input
           ref={fileInputRef}
