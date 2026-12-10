@@ -22,6 +22,7 @@ import type {
   EmployeeClaim,
   ReportRow,
   ReportSummary,
+  ExtraFile,
 } from "@/lib/types";
 import {
   bossAttachmentStem,
@@ -468,7 +469,73 @@ export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     ${orderSql("e", filters)}
   `;
-  return (getDb().prepare(sql).all(params) as BossClaim[]).map(presentBoss);
+  return withExtraFiles((getDb().prepare(sql).all(params) as BossClaim[]).map(presentBoss));
+}
+
+const EXTRA_FILE_COLUMNS = `id, company_id, claim_id, file_path, file_name, mime_type, note, ai_json`;
+
+function withExtraFiles(rows: BossClaim[]): BossClaim[] {
+  if (!rows.length) return rows;
+  const files = getDb()
+    .prepare(
+      `SELECT ${EXTRA_FILE_COLUMNS} FROM claim_files
+       WHERE claim_kind = 'boss' AND claim_id IS NOT NULL ORDER BY id`,
+    )
+    .all() as ExtraFile[];
+  if (!files.length) return rows;
+  const byClaim = new Map<number, ExtraFile[]>();
+  for (const f of files) {
+    const list = byClaim.get(f.claim_id!) ?? [];
+    list.push(f);
+    byClaim.set(f.claim_id!, list);
+  }
+  return rows.map((row) =>
+    byClaim.has(row.id) ? { ...row, extra_files: byClaim.get(row.id) } : row,
+  );
+}
+
+/** Files of a company not yet tied to a voucher. */
+export function listLooseFiles(companyId: number): ExtraFile[] {
+  return getDb()
+    .prepare(
+      `SELECT ${EXTRA_FILE_COLUMNS} FROM claim_files
+       WHERE company_id = ? AND claim_id IS NULL ORDER BY file_name, id`,
+    )
+    .all(companyId) as ExtraFile[];
+}
+
+export function countLooseFiles(companyId: number): number {
+  return (
+    getDb()
+      .prepare(`SELECT COUNT(*) AS c FROM claim_files WHERE company_id = ? AND claim_id IS NULL`)
+      .get(companyId) as { c: number }
+  ).c;
+}
+
+/** Tie a file to the voucher of its company ("SA-0701" or "701"); null unties it. */
+export function linkExtraFile(fileId: number, voucher: string | null): ExtraFile {
+  const db = getDb();
+  const file = db
+    .prepare(`SELECT ${EXTRA_FILE_COLUMNS} FROM claim_files WHERE id = ?`)
+    .get(fileId) as ExtraFile | undefined;
+  if (!file) throw new Error("找不到檔案。");
+  let claimId: number | null = null;
+  if (voucher && voucher.trim()) {
+    const no = Number(voucher.trim().replace(/^[A-Za-z]+-?/, ""));
+    if (!Number.isInteger(no) || no <= 0) throw new Error("憑證號無效。");
+    const claim = db
+      .prepare(`SELECT id FROM boss_claims WHERE company_id = ? AND voucher_no = ?`)
+      .get(file.company_id, no) as { id: number } | undefined;
+    if (!claim) throw new Error("此公司沒有這張憑證。");
+    claimId = claim.id;
+  }
+  db.prepare(`UPDATE claim_files SET claim_id = ?, updated_at = datetime('now') WHERE id = ?`).run(
+    claimId,
+    fileId,
+  );
+  return db
+    .prepare(`SELECT ${EXTRA_FILE_COLUMNS} FROM claim_files WHERE id = ?`)
+    .get(fileId) as ExtraFile;
 }
 
 export function getBossClaim(id: number): BossClaim | undefined {
@@ -480,7 +547,7 @@ export function getBossClaim(id: number): BossClaim | undefined {
        WHERE e.id = ?`,
     )
     .get(id) as BossClaim | undefined;
-  return row ? presentBoss(row) : undefined;
+  return row ? withExtraFiles([presentBoss(row)])[0] : undefined;
 }
 
 /** Bank + Director C/A accounts from the company's own codes (legacy defaults otherwise). */
@@ -784,6 +851,10 @@ export function deleteBossClaim(id: number): BossClaim | undefined {
   const existing = getBossClaim(id);
   if (!existing) return undefined;
   getDb().prepare(`DELETE FROM boss_claims WHERE id = ?`).run(id);
+  // Extra files stay; they go back to the loose list.
+  getDb()
+    .prepare(`UPDATE claim_files SET claim_id = NULL WHERE claim_kind = 'boss' AND claim_id = ?`)
+    .run(id);
   releaseBankLines("boss", id);
   maybeDeleteOrphanUpload(existing.file_path);
   return existing;
@@ -1418,4 +1489,17 @@ function releaseBankLines(kind: "boss" | "cheque", id: number): void {
        WHERE matched_kind = ? AND matched_id = ?`,
     )
     .run(kind, id);
+}
+
+export function getExtraFile(id: number): ExtraFile | undefined {
+  return getDb().prepare(`SELECT ${EXTRA_FILE_COLUMNS} FROM claim_files WHERE id = ?`).get(id) as
+    | ExtraFile
+    | undefined;
+}
+
+/** A loose file became the main file of a new claim: drop it from the loose list (file kept). */
+export function consumeLooseFile(id: number, filePath: string): void {
+  getDb()
+    .prepare(`DELETE FROM claim_files WHERE id = ? AND claim_id IS NULL AND file_path = ?`)
+    .run(id, filePath);
 }

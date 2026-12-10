@@ -24,6 +24,18 @@ type Props = {
   initialCompanyId?: string;
   /** Run recognition right after a file is picked (設定 → 上載後自動辨識). */
   autoExtract?: boolean;
+  /** Start from a file already on the server (未對應檔案 → 新增). */
+  prefill?: ComposerPrefill | null;
+};
+
+export type ComposerPrefill = {
+  claimFileId: number;
+  file: { path: string; name: string; mimeType: string };
+  amount?: number | null;
+  document_date?: string | null;
+  vendor_name?: string | null;
+  description?: string | null;
+  nature?: string | null;
 };
 
 type StoredFile = {
@@ -56,6 +68,7 @@ export function ClaimComposer({
   extractionReason,
   initialCompanyId = "",
   autoExtract = false,
+  prefill = null,
 }: Props) {
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -65,7 +78,7 @@ export function ClaimComposer({
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [storedFile, setStoredFile] = useState<StoredFile | null>(null);
+  const [storedFile, setStoredFile] = useState<StoredFile | null>(prefill?.file ?? null);
   const [hasWarranty, setHasWarranty] = useState(false);
 
   const [companyId, setCompanyId] = useState(
@@ -96,18 +109,18 @@ export function ClaimComposer({
   const [chequeNumber, setChequeNumber] = useState("");
   const [chequeDate, setChequeDate] = useState("");
 
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(prefill?.amount != null ? String(prefill.amount) : "");
   const [currency, setCurrency] = useState("HKD");
-  const [documentDate, setDocumentDate] = useState("");
+  const [documentDate, setDocumentDate] = useState(prefill?.document_date ?? "");
   const [claimDay, setClaimDay] = useState("");
   const [claimDaySource, setClaimDaySource] = useState<ClaimDaySource>("empty");
   const [claimDayHint, setClaimDayHint] = useState<string | null>(null);
   const [paidAt, setPaidAt] = useState("");
-  const [nature, setNature] = useState("");
+  const [nature, setNature] = useState(prefill?.nature ?? "");
   const [natureWarning, setNatureWarning] = useState<string | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
-  const [vendorName, setVendorName] = useState("");
-  const [description, setDescription] = useState("");
+  const [vendorName, setVendorName] = useState(prefill?.vendor_name ?? "");
+  const [description, setDescription] = useState(prefill?.description ?? "");
   const [extractionStatus, setExtractionStatus] = useState<
     "manual" | "extracted" | "unavailable"
   >(extractionAvailable ? "manual" : "unavailable");
@@ -335,6 +348,9 @@ export function ClaimComposer({
         form.append("file_path", storedFile.path);
         form.append("file_name", storedFile.name);
         form.append("mime_type", storedFile.mimeType);
+        if (prefill && storedFile.path === prefill.file.path) {
+          form.append("claim_file_id", String(prefill.claimFileId));
+        }
       } else if (file) {
         form.append("file", file);
       }

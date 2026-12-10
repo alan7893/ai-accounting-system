@@ -1,6 +1,6 @@
 import { ClaimsBrowser } from "@/components/ClaimsBrowser";
 import { parseVoucherQueryParam } from "@/lib/boss-sheet-links";
-import { listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
+import { countLooseFiles, listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
 import { listCompanies, listNatures } from "@/lib/db";
 import type { DocumentsTab } from "@/lib/types";
 
@@ -47,6 +47,7 @@ export default async function HomePage({
         initialTab={tab}
         initialCompanyId={initialCompanyId}
         initialVoucher={initialVoucher}
+        looseCounts={Object.fromEntries(companies.map((c) => [String(c.id), countLooseFiles(c.id)]))}
       />
     </main>
   );

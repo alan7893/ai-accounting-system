@@ -1,4 +1,8 @@
 import fs from "node:fs";
+import { execFile } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import OpenAI from "openai";
 import { listCompanies, listNatures } from "@/lib/db";
 import { formatNature, resolveExtractedNature, type NatureChoice } from "@/lib/nature";
@@ -44,10 +48,9 @@ export async function extractFromDocument(params: {
     throw new Error("自動辨識不可用：未設定 OPENAI_API_KEY。");
   }
 
-  if (!params.mimeType.startsWith("image/")) {
-    throw new Error(
-      "此 MVP 的自動辨識目前支援圖片（JPEG／PNG／WebP／HEIC）。PDF 請手動輸入欄位；檔案仍可一併儲存。",
-    );
+  const isPdf = params.mimeType === "application/pdf" || /\.pdf$/i.test(params.fileName);
+  if (!params.mimeType.startsWith("image/") && !isPdf) {
+    throw new Error("自動辨識支援圖片及 PDF。");
   }
 
   const companies = listCompanies();
@@ -66,7 +69,9 @@ export async function extractFromDocument(params: {
           (n, i) => allNatures.findIndex((m) => formatNature(m) === formatNature(n)) === i,
         )
       : allNatures.filter((n) => n.company_id === picked);
-  const buffer = fs.readFileSync(params.absolutePath);
+  // PDF: the first page as a picture, so scans read the same way as photos.
+  const buffer = isPdf ? await pdfFirstPageJpeg(params.absolutePath) : fs.readFileSync(params.absolutePath);
+  const imageMime = isPdf ? "image/jpeg" : params.mimeType;
   const base64 = buffer.toString("base64");
   const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -88,7 +93,7 @@ export async function extractFromDocument(params: {
           {
             type: "image_url",
             image_url: {
-              url: `data:${params.mimeType};base64,${base64}`,
+              url: `data:${imageMime};base64,${base64}`,
             },
           },
         ],
@@ -203,4 +208,20 @@ function toNullableNumber(value: unknown): number | null {
   const n =
     typeof value === "number" ? value : Number(String(value).replace(/,/g, ""));
   return Number.isFinite(n) ? n : null;
+}
+
+const execFileAsync = promisify(execFile);
+
+/** First page of a PDF as JPEG bytes (poppler pdftoppm). */
+export async function pdfFirstPageJpeg(absolutePath: string): Promise<Buffer> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pdfpage-"));
+  try {
+    const stem = path.join(dir, "p");
+    await execFileAsync("pdftoppm", ["-f", "1", "-l", "1", "-r", "150", "-jpeg", "-singlefile", absolutePath, stem]);
+    return fs.readFileSync(`${stem}.jpg`);
+  } catch {
+    throw new Error("無法讀取此 PDF。");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
