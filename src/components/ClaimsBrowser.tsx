@@ -95,7 +95,7 @@ const TAB_LABELS: Record<DocumentsTab, string> = {
   cheque: "支票",
 };
 
-const KIND_TABS: DocumentsTab[] = ["employee", "boss", "director_ca", "cheque"];
+const KIND_TABS: DocumentsTab[] = ["boss", "director_ca", "employee", "cheque"];
 
 function hongKongToday(now = new Date()): string {
   const { year, month, day } = hongKongCalendar(now);
@@ -278,7 +278,7 @@ export function ClaimsBrowser({
   initialDirectorClaims,
   initialCheques,
   natures,
-  initialTab = "employee",
+  initialTab = "boss",
   initialCompanyId = "",
   initialVoucher = null,
 }: Props) {

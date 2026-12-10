@@ -10,7 +10,15 @@ import {
   listBossClaims,
   updateBossClaim,
 } from "@/lib/claims-db";
-import { closeDb, createCompany, createNature, extractGoogleId, getDb, updateCompany } from "@/lib/db";
+import {
+  closeDb,
+  createCompany,
+  createNature,
+  extractGoogleId,
+  getDb,
+  listCompanies,
+  updateCompany,
+} from "@/lib/db";
 import { companyBackupTarget } from "@/lib/google-backup";
 import { formatVoucherNo, nextBossVoucherNo, parseVoucherLabel } from "@/lib/voucher";
 
@@ -113,6 +121,9 @@ describe("per-company vouchers and accounts", () => {
     assert.equal(getBossClaimByVoucherNo(1, "SA")?.id, first.id);
     assert.equal(getBossClaimByVoucherNo(1), undefined);
     assert.equal(getBossClaimByVoucherNo(654)?.company_id, econ.id);
+
+    const next = Object.fromEntries(listCompanies().map((c) => [c.name, c.next_voucher_label]));
+    assert.deepEqual(next, { Econ: "656", "Strategic Advisory": "SA-0003" });
 
     const found = listBossClaims({ q: "SA-0002" });
     assert.deepEqual(

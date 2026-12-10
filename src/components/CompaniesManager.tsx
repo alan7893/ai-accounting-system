@@ -216,7 +216,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
                   <th>名稱</th>
                   <th className="hide-sm">BR</th>
                   <th className="hide-sm">稅務編號</th>
-                  <th>憑證</th>
+                  <th>下一張</th>
                   <th>Sheet</th>
                   <th>操作</th>
                 </tr>
@@ -234,7 +234,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
                     </td>
                     <td className="hide-sm">{company.br_number || "—"}</td>
                     <td className="hide-sm">{company.tax_id || "—"}</td>
-                    <td>{company.voucher_prefix ? `${company.voucher_prefix}-0001` : "654…"}</td>
+                    <td>{company.next_voucher_label ?? "—"}</td>
                     <td>
                       {company.sheet_id ? (
                         <a

@@ -7,7 +7,7 @@ import { EXPENSE_NATURES } from "@/lib/expense-natures";
 import { cleanAccountCode, natureKey } from "@/lib/nature";
 import { ensureDataDirs, getDbPath } from "@/lib/paths";
 import { resolvePayment } from "@/lib/payment";
-import { normalizeVoucherPrefix } from "@/lib/voucher";
+import { formatVoucherNo, nextBossVoucherNo, normalizeVoucherPrefix } from "@/lib/voucher";
 import { hongKongDateFromTimestamp, statusFromReimbursementDate } from "@/lib/reimbursement";
 import { matchesTextAndAmount } from "@/lib/search";
 import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
@@ -356,13 +356,27 @@ export function getDb(): Database.Database {
 }
 
 export function listCompanies(): Company[] {
-  return getDb()
+  const db = getDb();
+  const maxByCompany = new Map(
+    (db.prepare(`SELECT company_id, MAX(voucher_no) AS m FROM boss_claims GROUP BY company_id`).all() as Array<{
+      company_id: number;
+      m: number | null;
+    }>).map((row) => [row.company_id, row.m]),
+  );
+  const rows = db
     .prepare(
       `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
        FROM companies
        ORDER BY name COLLATE NOCASE ASC`,
     )
     .all() as Company[];
+  return rows.map((company) => ({
+    ...company,
+    next_voucher_label: formatVoucherNo(
+      nextBossVoucherNo(maxByCompany.get(company.id), company),
+      company.voucher_prefix,
+    ),
+  }));
 }
 
 export function getCompany(id: number): Company | undefined {

@@ -10,7 +10,7 @@ function parseTab(value: string | undefined): DocumentsTab {
   if (value === "boss" || value === "cheque" || value === "employee" || value === "director_ca") {
     return value;
   }
-  return "employee";
+  return "boss";
 }
 
 export default async function HomePage({
