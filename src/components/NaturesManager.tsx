@@ -141,10 +141,7 @@ export function NaturesManager({ initialNatures, companies }: Props) {
   return (
     <div className="stack">
       <section className="panel rise card-pad">
-        <h1 className="page-title">設定</h1>
-        <p className="page-lead">
-          每間公司有自己一套性質（科目編號和名稱），例如 6000-0011 Transportation。新增單據時只能選該公司清單上的性質。自動辨識也只會從該公司清單配對；對不上就留空，並顯示模型想到的名稱，不會自動建立新性質。
-        </p>
+        <h1 className="page-title">科目</h1>
         {companies.length === 0 ? (
           <div className="banner warn" style={{ marginTop: "0.9rem" }}>
             尚未有公司。請先到「公司」頁新增公司，再為它設定科目編號。
@@ -167,9 +164,6 @@ export function NaturesManager({ initialNatures, companies }: Props) {
                 </option>
               ))}
             </select>
-            <p className="field-note">
-              下面的清單只屬於這間公司。同一個科目編號在不同公司可以代表不同性質；同一間公司內編號和名稱都不可重複。
-            </p>
           </div>
         )}
         <form onSubmit={onCreate} style={{ display: "grid", gap: "0.75rem", marginTop: "1rem" }}>
@@ -201,11 +195,11 @@ export function NaturesManager({ initialNatures, companies }: Props) {
             </div>
           </div>
           <button className="btn btn-primary" type="submit" disabled={loading || !canCreate}>
-            {loading ? "新增中…" : companyName ? `加入「${companyName}」的清單` : "加入清單"}
+            {loading ? "新增中…" : "加入"}
           </button>
           {companyId ? (
             <button type="button" className="btn btn-secondary" disabled={loading} onClick={onSeedDefaults}>
-              加入預設費用科目（23 個，不含 6000-0019）
+              加入預設科目
             </button>
           ) : null}
         </form>

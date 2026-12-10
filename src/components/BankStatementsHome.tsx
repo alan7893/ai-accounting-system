@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import type { BankStatement } from "@/lib/bank-statements";
+import { keepSelectedTabInView } from "@/lib/tab-scroll";
 import { companyCounterAccounts, defaultDebitAccount } from "@/lib/payment";
 import type { Company, Nature } from "@/lib/types";
 
@@ -62,7 +63,7 @@ export function BankStatementsHome({ companies, natures, statements, initialComp
         <h1 className="page-title" style={{ marginBottom: "0.9rem" }}>
           銀行月結單
         </h1>
-        <div className="pill-row" role="tablist" aria-label="公司">
+        <div className="pill-row" role="tablist" aria-label="公司" ref={keepSelectedTabInView}>
           {companies.map((c) => (
             <button
               key={c.id}

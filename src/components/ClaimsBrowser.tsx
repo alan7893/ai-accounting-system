@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
+import { keepSelectedTabInView } from "@/lib/tab-scroll";
 import {
   ALAN_CLAIM_TAB_NAME,
   alanClaimSheetUrl,
@@ -636,7 +637,7 @@ export function ClaimsBrowser({
   return (
     <div className="list-page">
       <section className="panel ledger-panel rise">
-        <div className="company-tabs" role="tablist" aria-label="公司">
+        <div className="company-tabs" role="tablist" aria-label="公司" ref={keepSelectedTabInView}>
           <button
             type="button"
             role="tab"
@@ -888,9 +889,6 @@ export function ClaimsBrowser({
           </div>
         ) : (
           <div className="sheet-block">
-            <p className="field-note sheet-scroll-hint">
-              點欄位名稱排序（再按一次改升降序）。各欄下方可直接篩選。上下或左右滑動可看全部欄位。
-            </p>
             {(columnSort || columnFiltersActive(columnFilters)) && (
               <div className="filter-actions" style={{ margin: 0 }}>
                 <button className="btn btn-secondary" type="button" onClick={clearColumnControls}>
