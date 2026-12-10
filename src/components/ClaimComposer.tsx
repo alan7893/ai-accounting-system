@@ -1,13 +1,15 @@
 "use client";
 
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { NatureSelect } from "@/components/NatureSelect";
 import { natureKey, natureMismatchMessage, naturesForCompany, type NatureChoice } from "@/lib/nature";
 import {
-  BANK_COUNTER_ACCOUNTS,
-  DEFAULT_BOSS_COUNTER_ACCOUNT,
-  DIRECTOR_COUNTER_ACCOUNTS,
+  companyCounterAccounts,
+  defaultDebitAccount,
+  defaultDirectorAccount,
+  findCounterAccount,
+  type CompanyAccountRow,
 } from "@/lib/payment";
 import type { Company } from "@/lib/types";
 
@@ -72,8 +74,21 @@ export function ClaimComposer({
   const [employeeName, setEmployeeName] = useState("");
   const [bossName, setBossName] = useState("");
   const [writerName, setWriterName] = useState("");
-  const [counterCode, setCounterCode] = useState(DEFAULT_BOSS_COUNTER_ACCOUNT.code);
-  const [bankCode, setBankCode] = useState(BANK_COUNTER_ACCOUNTS[0].code);
+  const [counterCode, setCounterCode] = useState("");
+  const [bankCode, setBankCode] = useState("");
+  /** 老闆 tab: 董事墊支 (Director C/A) or 扣賬卡 (company bank pays directly). */
+  const [bossPay, setBossPay] = useState<"director" | "debit_card">("director");
+  /** Last 扣賬卡 bank picked per company (this browser only). */
+  const [lastDebitBank, setLastDebitBank] = useState<Record<string, string>>({});
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("inv.debitBank") || "{}") as Record<string, string>;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from localStorage after mount
+      if (saved && typeof saved === "object") setLastDebitBank(saved);
+    } catch {
+      // ignore unreadable storage
+    }
+  }, []);
   const [chequeNumber, setChequeNumber] = useState("");
   const [chequeDate, setChequeDate] = useState("");
 
@@ -98,11 +113,31 @@ export function ClaimComposer({
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const accounts = useMemo(() => {
+    const rows: CompanyAccountRow[] = natures.flatMap((item) =>
+      typeof item === "string"
+        ? []
+        : [{ company_id: item.company_id ?? null, account_code: item.account_code ?? null, label: item.label }],
+    );
+    return companyCounterAccounts(rows, companyId);
+  }, [natures, companyId]);
+  const directorDefault = defaultDirectorAccount(accounts);
+  const counterValue = findCounterAccount(accounts.director, counterCode)?.code ?? directorDefault.code;
+  const bankValue =
+    findCounterAccount(accounts.bank, bankCode)?.code ??
+    findCounterAccount(accounts.bank, lastDebitBank[companyId])?.code ??
+    defaultDebitAccount(
+      accounts,
+      companies.find((company) => String(company.id) === companyId)?.debit_account_code,
+    )?.code ??
+    "";
+
   const personNameOk = useMemo(() => {
     if (mode === "employee") return employeeName.trim().length > 0;
+    if (mode === "boss" && bossPay === "debit_card") return true;
     if (mode === "boss" || mode === "director_ca") return bossName.trim().length > 0;
     return writerName.trim().length > 0;
-  }, [mode, employeeName, bossName, writerName]);
+  }, [mode, employeeName, bossName, writerName, bossPay]);
 
   const canSave = useMemo(
     () => Boolean(companyId && amount !== "" && !Number.isNaN(Number(amount)) && personNameOk),
@@ -257,17 +292,27 @@ export function ClaimComposer({
         form.append("employee_name", employeeName.trim());
         form.append("claim_day", claimDay);
         form.append("claim_day_cleared", claimDaySource === "user" && !claimDay ? "1" : "0");
+      } else if (mode === "boss" && bossPay === "debit_card") {
+        form.append("boss_name", bossName.trim());
+        form.append("counter_account_code", bankValue);
+        form.append("ledger_kind", "debit_card");
+        try {
+          const next = { ...lastDebitBank, [companyId]: bankValue };
+          window.localStorage.setItem("inv.debitBank", JSON.stringify(next));
+        } catch {
+          // storage full or blocked: the choice is just not remembered
+        }
       } else if (mode === "boss") {
         form.append("boss_name", bossName.trim());
-        form.append("counter_account_code", counterCode || DEFAULT_BOSS_COUNTER_ACCOUNT.code);
+        form.append("counter_account_code", counterValue);
         form.append("ledger_kind", "reimbursement");
       } else if (mode === "director_ca") {
         form.append("boss_name", bossName.trim() || "Director");
-        form.append("counter_account_code", DEFAULT_BOSS_COUNTER_ACCOUNT.code);
+        form.append("counter_account_code", directorDefault.code);
         form.append("ledger_kind", "director_ca");
       } else {
         form.append("writer_name", writerName.trim());
-        form.append("bank_account_code", bankCode);
+        form.append("bank_account_code", bankValue);
         form.append("cheque_number", chequeNumber);
         form.append("cheque_date", chequeDate);
       }
@@ -449,6 +494,34 @@ export function ClaimComposer({
         {mode === "boss" ? (
           <>
             <div className="field">
+              <label htmlFor={`${idPrefix}-pay`}>支付</label>
+              <select
+                id={`${idPrefix}-pay`}
+                value={bossPay}
+                onChange={(e) => setBossPay(e.target.value === "debit_card" ? "debit_card" : "director")}
+              >
+                <option value="director">董事墊支</option>
+                <option value="debit_card">扣賬卡</option>
+              </select>
+            </div>
+            {bossPay === "debit_card" ? (
+              <div className="field">
+                <label htmlFor={`${idPrefix}-debit-bank`}>銀行</label>
+                <select
+                  id={`${idPrefix}-debit-bank`}
+                  value={bankValue}
+                  onChange={(e) => setBankCode(e.target.value)}
+                >
+                  {accounts.bank.map((account) => (
+                    <option key={account.code} value={account.code}>
+                      {account.code} {account.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+            <>
+            <div className="field">
               <label htmlFor={`${idPrefix}-boss`}>老闆姓名 *</label>
               <input
                 id={`${idPrefix}-boss`}
@@ -461,16 +534,18 @@ export function ClaimComposer({
               <label htmlFor={`${idPrefix}-counter`}>董事往來帳戶</label>
               <select
                 id={`${idPrefix}-counter`}
-                value={counterCode}
+                value={counterValue}
                 onChange={(e) => setCounterCode(e.target.value)}
               >
-                {DIRECTOR_COUNTER_ACCOUNTS.map((account) => (
+                {accounts.director.map((account) => (
                   <option key={account.code} value={account.code}>
                     {account.code} {account.name}
                   </option>
                 ))}
               </select>
             </div>
+            </>
+            )}
           </>
         ) : null}
         {mode === "director_ca" ? (
@@ -489,7 +564,7 @@ export function ClaimComposer({
               <label htmlFor={`${idPrefix}-counter-locked`}>董事往來帳戶</label>
               <input
                 id={`${idPrefix}-counter-locked`}
-                value={`${DEFAULT_BOSS_COUNTER_ACCOUNT.code} ${DEFAULT_BOSS_COUNTER_ACCOUNT.name}`}
+                value={`${directorDefault.code} ${directorDefault.name}`}
                 readOnly
               />
               <p className="field-note">Director C/A 分頁固定使用此科目，無需選擇類型。</p>
@@ -511,10 +586,10 @@ export function ClaimComposer({
               <label htmlFor={`${idPrefix}-bank`}>銀行帳戶</label>
               <select
                 id={`${idPrefix}-bank`}
-                value={bankCode}
+                value={bankValue}
                 onChange={(e) => setBankCode(e.target.value)}
               >
-                {BANK_COUNTER_ACCOUNTS.map((account) => (
+                {accounts.bank.map((account) => (
                   <option key={account.code} value={account.code}>
                     {account.code} {account.name}
                   </option>

@@ -25,6 +25,7 @@ const updateSchema = z.object({
   vendor_name: z.string().trim().optional().nullable(),
   description: z.string().trim().optional().nullable(),
   has_warranty: z.boolean().optional(),
+  ledger_kind: z.enum(["reimbursement", "director_ca", "debit_card"]).optional(),
 });
 
 const paidSchema = z.object({

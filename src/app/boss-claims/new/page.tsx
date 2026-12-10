@@ -24,7 +24,7 @@ export default async function NewBossClaimPage({
       <section className="panel rise card-pad">
         <h1 className="page-title">新增老闆 claim</h1>
         <p className="page-lead" style={{ marginBottom: "1.1rem" }}>
-          老闆報銷／墊支：預設科目 3001-0001 Director C/A - A，上傳單據並核對欄位。已付日期留空代表未付。
+          已付日期留空 = 未付。
         </p>
         <ClaimComposer
           mode="boss"

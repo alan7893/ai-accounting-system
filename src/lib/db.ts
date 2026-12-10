@@ -7,6 +7,7 @@ import { EXPENSE_NATURES } from "@/lib/expense-natures";
 import { cleanAccountCode, natureKey } from "@/lib/nature";
 import { ensureDataDirs, getDbPath } from "@/lib/paths";
 import { resolvePayment } from "@/lib/payment";
+import { normalizeVoucherPrefix } from "@/lib/voucher";
 import { hongKongDateFromTimestamp, statusFromReimbursementDate } from "@/lib/reimbursement";
 import { matchesTextAndAmount } from "@/lib/search";
 import { deleteUpload, rollbackStagedAttachment, stageAttachmentRename } from "@/lib/storage";
@@ -100,6 +101,11 @@ function migrate(db: Database.Database): void {
   `);
   ensureColumn(db, "natures", "account_code", "account_code TEXT");
   ensureColumn(db, "natures", "company_id", "company_id INTEGER REFERENCES companies(id)");
+  ensureColumn(db, "companies", "voucher_prefix", "voucher_prefix TEXT");
+  ensureColumn(db, "companies", "voucher_start", "voucher_start INTEGER");
+  ensureColumn(db, "companies", "sheet_id", "sheet_id TEXT");
+  ensureColumn(db, "companies", "drive_folder_id", "drive_folder_id TEXT");
+  ensureColumn(db, "companies", "debit_account_code", "debit_account_code TEXT");
   ensureClaimTables(db);
   migrateNaturesPerCompany(db);
   backfillReimbursementDates(db);
@@ -204,7 +210,8 @@ function ensureClaimTables(db: Database.Database): void {
   ensureColumn(db, "boss_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "cheques", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_voucher ON boss_claims(voucher_no);
+    DROP INDEX IF EXISTS idx_boss_claims_voucher;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_boss_claims_company_voucher ON boss_claims(company_id, voucher_no);
     CREATE INDEX IF NOT EXISTS idx_boss_claims_ledger_kind ON boss_claims(ledger_kind);
     CREATE INDEX IF NOT EXISTS idx_boss_claims_sheet_row ON boss_claims(sheet_row);
     CREATE INDEX IF NOT EXISTS idx_employee_claims_warranty ON employee_claims(has_warranty);
@@ -223,7 +230,10 @@ export function backfillBossSheetRows(db: Database.Database): {
     `UPDATE boss_claims
      SET sheet_row = @sheet_row, updated_at = datetime('now')
      WHERE voucher_no = @voucher_no
-       AND (sheet_row IS NULL OR sheet_row != @sheet_row)`,
+       AND (sheet_row IS NULL OR sheet_row != @sheet_row)
+       AND company_id IN (
+         SELECT id FROM companies WHERE voucher_prefix IS NULL OR TRIM(voucher_prefix) = ''
+       )`,
   );
   let updated = 0;
   const run = db.transaction(() => {
@@ -348,7 +358,7 @@ export function getDb(): Database.Database {
 export function listCompanies(): Company[] {
   return getDb()
     .prepare(
-      `SELECT id, name, br_number, tax_id, notes, created_at, updated_at
+      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
        FROM companies
        ORDER BY name COLLATE NOCASE ASC`,
     )
@@ -358,44 +368,68 @@ export function listCompanies(): Company[] {
 export function getCompany(id: number): Company | undefined {
   return getDb()
     .prepare(
-      `SELECT id, name, br_number, tax_id, notes, created_at, updated_at
+      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
        FROM companies WHERE id = ?`,
     )
     .get(id) as Company | undefined;
 }
 
-export function createCompany(input: {
+export type CompanyInput = {
   name: string;
   br_number?: string | null;
   tax_id?: string | null;
   notes?: string | null;
-}): Company {
+  voucher_prefix?: string | null;
+  voucher_start?: number | null;
+  sheet_id?: string | null;
+  drive_folder_id?: string | null;
+  debit_account_code?: string | null;
+};
+
+function companyParams(input: CompanyInput, existing?: Company) {
+  const pick = <K extends keyof CompanyInput>(key: K) =>
+    input[key] === undefined && existing ? (existing as unknown as CompanyInput)[key] : input[key];
+  const start = pick("voucher_start");
+  return {
+    name: input.name.trim(),
+    br_number: emptyToNull(input.br_number),
+    tax_id: emptyToNull(input.tax_id),
+    notes: emptyToNull(input.notes),
+    voucher_prefix: normalizeVoucherPrefix(pick("voucher_prefix")),
+    voucher_start: start == null || !Number.isInteger(Number(start)) || Number(start) <= 0 ? null : Number(start),
+    sheet_id: extractGoogleId(pick("sheet_id")),
+    drive_folder_id: extractGoogleId(pick("drive_folder_id")),
+    debit_account_code: emptyToNull(pick("debit_account_code")),
+  };
+}
+
+/** Accepts a bare id or a Google Sheets / Drive URL and returns the id. */
+export function extractGoogleId(value: string | null | undefined): string | null {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return null;
+  const fromUrl = /\/(?:d|folders)\/([A-Za-z0-9_-]{10,})/.exec(trimmed) ?? /[?&]id=([A-Za-z0-9_-]{10,})/.exec(trimmed);
+  if (fromUrl) return fromUrl[1];
+  return /^[A-Za-z0-9_-]{10,}$/.test(trimmed) ? trimmed : null;
+}
+
+export function createCompany(input: CompanyInput): Company {
+  const params = companyParams(input);
+  assertVoucherPrefixFree(params.voucher_prefix, null);
   const result = getDb()
     .prepare(
-      `INSERT INTO companies (name, br_number, tax_id, notes)
-       VALUES (@name, @br_number, @tax_id, @notes)`,
+      `INSERT INTO companies (name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code)
+       VALUES (@name, @br_number, @tax_id, @notes, @voucher_prefix, @voucher_start, @sheet_id, @drive_folder_id, @debit_account_code)`,
     )
-    .run({
-      name: input.name.trim(),
-      br_number: emptyToNull(input.br_number),
-      tax_id: emptyToNull(input.tax_id),
-      notes: emptyToNull(input.notes),
-    });
+    .run(params);
   adoptOrphanNatures(getDb());
   return getCompany(Number(result.lastInsertRowid))!;
 }
 
-export function updateCompany(
-  id: number,
-  input: {
-    name: string;
-    br_number?: string | null;
-    tax_id?: string | null;
-    notes?: string | null;
-  },
-): Company | undefined {
+export function updateCompany(id: number, input: CompanyInput): Company | undefined {
   const existing = getCompany(id);
   if (!existing) return undefined;
+  const params = companyParams(input, existing);
+  assertVoucherPrefixFree(params.voucher_prefix, id);
   getDb()
     .prepare(
       `UPDATE companies
@@ -403,17 +437,27 @@ export function updateCompany(
            br_number = @br_number,
            tax_id = @tax_id,
            notes = @notes,
+           voucher_prefix = @voucher_prefix,
+           voucher_start = @voucher_start,
+           sheet_id = @sheet_id,
+           drive_folder_id = @drive_folder_id,
+           debit_account_code = @debit_account_code,
            updated_at = datetime('now')
        WHERE id = @id`,
     )
-    .run({
-      id,
-      name: input.name.trim(),
-      br_number: emptyToNull(input.br_number),
-      tax_id: emptyToNull(input.tax_id),
-      notes: emptyToNull(input.notes),
-    });
+    .run({ id, ...params });
   return getCompany(id);
+}
+
+function assertVoucherPrefixFree(prefix: string | null, selfId: number | null): void {
+  if (!prefix) return;
+  if (!/^[A-Z][A-Z0-9]{0,7}$/.test(prefix)) {
+    throw new Error("憑證前綴只可用英文字母及數字（最多 8 個字），並以字母開頭。");
+  }
+  const clash = getDb()
+    .prepare(`SELECT id FROM companies WHERE UPPER(TRIM(voucher_prefix)) = ? AND id IS NOT ?`)
+    .get(prefix, selfId);
+  if (clash) throw new Error("另一間公司已使用此憑證前綴。");
 }
 
 export function deleteCompany(id: number): { ok: true } | { ok: false; reason: string } {
