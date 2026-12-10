@@ -784,6 +784,7 @@ export function deleteBossClaim(id: number): BossClaim | undefined {
   const existing = getBossClaim(id);
   if (!existing) return undefined;
   getDb().prepare(`DELETE FROM boss_claims WHERE id = ?`).run(id);
+  releaseBankLines("boss", id);
   maybeDeleteOrphanUpload(existing.file_path);
   return existing;
 }
@@ -988,6 +989,7 @@ export function deleteCheque(id: number): Cheque | undefined {
   const existing = getCheque(id);
   if (!existing) return undefined;
   getDb().prepare(`DELETE FROM cheques WHERE id = ?`).run(id);
+  releaseBankLines("cheque", id);
   maybeDeleteOrphanUpload(existing.file_path);
   return existing;
 }
@@ -1405,3 +1407,15 @@ export function buildReport(input: { month: string; companyId?: number | null })
 }
 
 export { statusFromPaidAt };
+
+/** A deleted row frees any bank statement line that pointed at it. */
+function releaseBankLines(kind: "boss" | "cheque", id: number): void {
+  getDb()
+    .prepare(
+      `UPDATE bank_statement_lines
+       SET status = CASE WHEN amount > 0 THEN 'income' ELSE 'unmatched' END,
+           matched_kind = NULL, matched_id = NULL, updated_at = datetime('now')
+       WHERE matched_kind = ? AND matched_id = ?`,
+    )
+    .run(kind, id);
+}

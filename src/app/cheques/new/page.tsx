@@ -1,5 +1,5 @@
 import { ClaimComposer } from "@/components/ClaimComposer";
-import { listCompanies, listNatures } from "@/lib/db";
+import { getAutoExtract, listCompanies, listNatures } from "@/lib/db";
 import { getExtractionStatus } from "@/lib/extract";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,7 @@ export default async function NewChequePage({
           先登錄收據或發票與金額；支票號碼與支票日期可在開票後再補，建立時不必填。
         </p>
         <ClaimComposer
+          autoExtract={getAutoExtract()}
           mode="cheque"
           companies={companies}
           natures={natures}
