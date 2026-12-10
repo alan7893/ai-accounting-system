@@ -3,7 +3,7 @@
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { NatureSelect } from "@/components/NatureSelect";
-import { natureMismatchMessage, type NatureChoice } from "@/lib/nature";
+import { natureKey, natureMismatchMessage, naturesForCompany, type NatureChoice } from "@/lib/nature";
 import {
   BANK_COUNTER_ACCOUNTS,
   DEFAULT_BOSS_COUNTER_ACCOUNT,
@@ -175,6 +175,7 @@ export function ClaimComposer({
     try {
       const form = new FormData();
       form.append("file", file);
+      if (companyId) form.append("company_id", companyId);
       const res = await fetch("/api/extract", { method: "POST", body: form });
       const data = (await res.json()) as {
         error?: string;
@@ -319,8 +320,8 @@ export function ClaimComposer({
 
   return (
     <form onSubmit={onSave} style={{ display: "grid", gap: "1.1rem" }}>
-      {natures.length === 0 ? (
-        <div className="banner warn">尚未設定性質。可先到「設定」新增，或暫時留空。</div>
+      {companyId && naturesForCompany(natures, companyId).length === 0 ? (
+        <div className="banner warn">此公司尚未設定性質／科目編號。可先到「設定」為這間公司新增，或暫時留空。</div>
       ) : null}
 
       {!extractionAvailable ? (
@@ -547,7 +548,19 @@ export function ClaimComposer({
           <select
             id={`${idPrefix}-company`}
             value={companyId}
-            onChange={(e) => setCompanyId(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setCompanyId(next);
+              // Account codes belong to one company; drop a nature the new company does not have.
+              if (
+                nature &&
+                !naturesForCompany(natures, next).some(
+                  (item) => typeof item !== "string" && natureKey(item.label) === natureKey(nature),
+                )
+              ) {
+                setNature("");
+              }
+            }}
             required
           >
             {companies.map((c) => (
@@ -621,6 +634,7 @@ export function ClaimComposer({
             id={`${idPrefix}-nature`}
             value={nature}
             natures={natures}
+            companyId={companyId}
             onChange={setNature}
           />
         </div>

@@ -72,9 +72,11 @@ function formatAmount(amount: number, currency: string) {
   })}`;
 }
 
-function natureLabel(value: string | null, natures: NatureChoice[]) {
+function natureLabel(value: string | null, natures: NatureChoice[], companyId?: number | null) {
   if (!value) return "—";
-  const match = natures.find((nature) => natureKey(nature.label) === natureKey(value));
+  const same = (nature: NatureChoice) => natureKey(nature.label) === natureKey(value);
+  const match =
+    natures.find((nature) => same(nature) && nature.company_id === companyId) ?? natures.find(same);
   return match ? formatNature(match) : value;
 }
 
@@ -686,7 +688,7 @@ export function EntriesBrowser({
                         <td>{entry.document_date || "—"}</td>
                         <td>{entry.invoice_number || "—"}</td>
                         <td className="num">{formatAmount(entry.amount, entry.currency)}</td>
-                        <td>{natureLabel(entry.nature, natures)}</td>
+                        <td>{natureLabel(entry.nature, natures, entry.company_id)}</td>
                         <td className="sheet-clip">
                           <div>{entry.vendor_name || "—"}</div>
                           {entry.description ? <div className="sheet-sub">{entry.description}</div> : null}
@@ -840,6 +842,7 @@ export function EntriesBrowser({
                       id={`nature-${editingEntry.id}`}
                       value={draft.nature}
                       natures={natures}
+                      companyId={draft.company_id}
                       onChange={(value) => setDraft({ ...draft, nature: value })}
                     />
                   </div>

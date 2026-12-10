@@ -115,7 +115,7 @@ export async function POST(request: Request) {
   if (!paidAt.ok) return jsonError(paidAt.error);
   const chequeDate = readOptionalDate(parsed.data.cheque_date, "支票日期");
   if (!chequeDate.ok) return jsonError(chequeDate.error);
-  const nature = readNature(parsed.data.nature);
+  const nature = readNature(parsed.data.nature, undefined, parsed.data.company_id);
   if (!nature.ok) return jsonError(nature.error);
   if (!getCompany(parsed.data.company_id)) return jsonError("找不到所選公司。", 404);
 

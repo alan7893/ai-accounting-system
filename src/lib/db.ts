@@ -93,18 +93,15 @@ function migrate(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_label ON natures(label);
     CREATE INDEX IF NOT EXISTS idx_entries_claim_day ON entries(claim_day);
     CREATE INDEX IF NOT EXISTS idx_entries_claim ON entries(claim_status);
     CREATE INDEX IF NOT EXISTS idx_entries_reimbursement_date ON entries(reimbursement_date);
     CREATE INDEX IF NOT EXISTS idx_entries_payment_source ON entries(payment_source);
   `);
   ensureColumn(db, "natures", "account_code", "account_code TEXT");
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_account_code ON natures(account_code);
-  `);
+  ensureColumn(db, "natures", "company_id", "company_id INTEGER REFERENCES companies(id)");
   ensureClaimTables(db);
-  seedExpenseNatures(db);
+  migrateNaturesPerCompany(db);
   backfillReimbursementDates(db);
   renameStoredAttachments(db);
 }
@@ -239,38 +236,49 @@ export function backfillBossSheetRows(db: Database.Database): {
   return { updated, mapped: ALAN_CLAIM_SHEET_ROW_BY_VOUCHER.size };
 }
 
-function seedExpenseNatures(db: Database.Database): void {
-  const byCode = db.prepare(
-    `SELECT id, account_code, label FROM natures WHERE account_code = ?`,
-  );
-  const byLabel = db.prepare(
-    `SELECT id, account_code, label FROM natures WHERE label = ? COLLATE NOCASE`,
-  );
-  const insert = db.prepare(`INSERT INTO natures (account_code, label) VALUES (?, ?)`);
-  const attachCode = db.prepare(
-    `UPDATE natures
-     SET account_code = ?
-     WHERE id = ? AND (account_code IS NULL OR account_code = '')`,
-  );
+function migrateNaturesPerCompany(db: Database.Database): void {
+  // Account codes used to be one global list. Each company now keeps its own list,
+  // so the old global unique indexes go and uniqueness is per company.
+  db.exec(`
+    DROP INDEX IF EXISTS idx_natures_label;
+    DROP INDEX IF EXISTS idx_natures_account_code;
+  `);
+  adoptOrphanNatures(db);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_company_code ON natures(company_id, account_code);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_natures_company_label ON natures(company_id, label);
+  `);
+}
 
-  const seed = db.transaction(() => {
+/** Natures saved before the per-company change belong to the first company (lowest id). */
+function adoptOrphanNatures(db: Database.Database): void {
+  const first = db.prepare(`SELECT MIN(id) AS id FROM companies`).get() as { id: number | null };
+  if (first.id == null) return;
+  db.prepare(`UPDATE natures SET company_id = ? WHERE company_id IS NULL`).run(first.id);
+}
+
+/**
+ * Adds the default expense chart (23 codes, not 6000-0019) to one company.
+ * Codes or names the company already has are left alone, so it is safe to run again.
+ */
+export function seedDefaultNatures(
+  companyId: number,
+): { ok: true; added: number } | { ok: false; reason: string } {
+  if (!getCompany(companyId)) return { ok: false, reason: "找不到所選公司。" };
+  const db = getDb();
+  let added = 0;
+  db.transaction(() => {
     for (const item of EXPENSE_NATURES) {
-      const coded = byCode.get(item.account_code) as
-        | { id: number; account_code: string | null; label: string }
-        | undefined;
-      if (coded) continue;
-
-      const labeled = byLabel.get(item.label) as
-        | { id: number; account_code: string | null; label: string }
-        | undefined;
-      if (labeled) {
-        if (!labeled.account_code) attachCode.run(item.account_code, labeled.id);
-        continue;
-      }
-      insert.run(item.account_code, item.label);
+      if (natureConflict(companyId, item.account_code, item.label)) continue;
+      db.prepare(`INSERT INTO natures (company_id, account_code, label) VALUES (?, ?, ?)`).run(
+        companyId,
+        item.account_code,
+        item.label,
+      );
+      added += 1;
     }
-  });
-  seed();
+  })();
+  return { ok: true, added };
 }
 
 function backfillReimbursementDates(db: Database.Database): void {
@@ -373,6 +381,7 @@ export function createCompany(input: {
       tax_id: emptyToNull(input.tax_id),
       notes: emptyToNull(input.notes),
     });
+  adoptOrphanNatures(getDb());
   return getCompany(Number(result.lastInsertRowid))!;
 }
 
@@ -419,6 +428,7 @@ export function deleteCompany(id: number): { ok: true } | { ok: false; reason: s
   if (counts.some((c) => c > 0)) {
     return { ok: false, reason: "此公司仍有單據記錄，無法刪除。" };
   }
+  db.prepare(`DELETE FROM natures WHERE company_id = ?`).run(id);
   const result = db.prepare(`DELETE FROM companies WHERE id = ?`).run(id);
   if (result.changes === 0) {
     return { ok: false, reason: "找不到此公司。" };
@@ -474,7 +484,7 @@ export function listEntries(filters: EntryFilters = {}): Entry[] {
         OR e.counter_account_code LIKE @q OR e.counter_account_name LIKE @q
         OR EXISTS (
           SELECT 1 FROM natures n
-          WHERE n.label = e.nature
+          WHERE n.label = e.nature AND n.company_id = e.company_id
             AND (n.account_code LIKE @q OR (n.account_code || ' ' || n.label) LIKE @q)
         ))`,
     );
@@ -690,31 +700,36 @@ export function setReimbursementDate(
   return getEntry(id);
 }
 
-export function listNatures(): Nature[] {
+export function listNatures(companyId?: number | null): Nature[] {
+  const filter = companyId == null ? "" : "WHERE company_id = @companyId";
   return getDb()
     .prepare(
-      `SELECT id, account_code, label, created_at, updated_at
+      `SELECT id, company_id, account_code, label, created_at, updated_at
        FROM natures
+       ${filter}
        ORDER BY
+         company_id ASC,
          CASE WHEN account_code IS NULL OR account_code = '' THEN 1 ELSE 0 END,
          account_code ASC,
          label ASC,
          id ASC`,
     )
-    .all() as Nature[];
+    .all(companyId == null ? {} : { companyId }) as Nature[];
 }
 
 export function createNature(input: {
+  company_id: number;
   account_code: string;
   label: string;
 }): { ok: true; nature: Nature } | { ok: false; reason: string } {
+  if (!getCompany(input.company_id)) return { ok: false, reason: "找不到所選公司。" };
   const cleaned = cleanNatureInput(input.account_code, input.label);
   if (!cleaned.ok) return cleaned;
-  const conflict = natureConflict(cleaned.account_code, cleaned.label);
+  const conflict = natureConflict(input.company_id, cleaned.account_code, cleaned.label);
   if (conflict) return conflict;
   const result = getDb()
-    .prepare(`INSERT INTO natures (account_code, label) VALUES (?, ?)`)
-    .run(cleaned.account_code, cleaned.label);
+    .prepare(`INSERT INTO natures (company_id, account_code, label) VALUES (?, ?, ?)`)
+    .run(input.company_id, cleaned.account_code, cleaned.label);
   const nature = getNature(Number(result.lastInsertRowid));
   if (!nature) return { ok: false, reason: "無法新增性質。" };
   return { ok: true, nature };
@@ -728,7 +743,7 @@ export function updateNature(
   if (!current) return { ok: false, reason: "找不到此性質。" };
   const cleaned = cleanNatureInput(input.account_code, input.label);
   if (!cleaned.ok) return cleaned;
-  const conflict = natureConflict(cleaned.account_code, cleaned.label, id);
+  const conflict = natureConflict(current.company_id, cleaned.account_code, cleaned.label, id);
   if (conflict) return conflict;
   if (cleaned.label === current.label && cleaned.account_code === current.account_code) {
     return { ok: true, nature: current };
@@ -742,10 +757,12 @@ export function updateNature(
        WHERE id = ?`,
     ).run(cleaned.account_code, cleaned.label, id);
     if (cleaned.label !== current.label) {
-      for (const table of ["entries", "employee_claims", "boss_claims", "cheques"] as const) {
+      // Only this company's documents use this nature.
+      for (const table of NATURE_TABLES) {
         db.prepare(
-          `UPDATE ${table} SET nature = ?, updated_at = datetime('now') WHERE nature = ?`,
-        ).run(cleaned.label, current.label);
+          `UPDATE ${table} SET nature = ?, updated_at = datetime('now')
+           WHERE nature = ? AND company_id IS ?`,
+        ).run(cleaned.label, current.label, current.company_id);
       }
     }
   })();
@@ -767,17 +784,14 @@ export function deleteNature(id: number): { ok: true } | { ok: false; reason: st
   const current = getNature(id);
   if (!current) return { ok: false, reason: "找不到此性質。" };
   const db = getDb();
-  const count =
-    (db.prepare(`SELECT COUNT(*) AS c FROM entries WHERE nature = ?`).get(current.label) as { c: number })
-      .c +
-    (
-      db.prepare(`SELECT COUNT(*) AS c FROM employee_claims WHERE nature = ?`).get(current.label) as {
-        c: number;
-      }
-    ).c +
-    (db.prepare(`SELECT COUNT(*) AS c FROM boss_claims WHERE nature = ?`).get(current.label) as { c: number })
-      .c +
-    (db.prepare(`SELECT COUNT(*) AS c FROM cheques WHERE nature = ?`).get(current.label) as { c: number }).c;
+  let count = 0;
+  for (const table of NATURE_TABLES) {
+    count += (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE nature = ? AND company_id IS ?`)
+        .get(current.label, current.company_id) as { c: number }
+    ).c;
+  }
   if (count > 0) {
     return {
       ok: false,
@@ -787,6 +801,8 @@ export function deleteNature(id: number): { ok: true } | { ok: false; reason: st
   db.prepare(`DELETE FROM natures WHERE id = ?`).run(id);
   return { ok: true };
 }
+
+const NATURE_TABLES = ["entries", "employee_claims", "boss_claims", "cheques"] as const;
 
 export function deleteEntry(id: number): Entry | undefined {
   const existing = getEntry(id);
@@ -861,7 +877,9 @@ function claimFields(
 
 function getNature(id: number): Nature | undefined {
   return getDb()
-    .prepare(`SELECT id, account_code, label, created_at, updated_at FROM natures WHERE id = ?`)
+    .prepare(
+      `SELECT id, company_id, account_code, label, created_at, updated_at FROM natures WHERE id = ?`,
+    )
     .get(id) as Nature | undefined;
 }
 
@@ -877,19 +895,22 @@ function cleanNatureInput(
 }
 
 function natureConflict(
+  companyId: number | null,
   accountCode: string,
   label: string,
   ignoreId?: number,
 ): { ok: false; reason: string } | null {
   const codeKey = natureKey(accountCode);
   const labelKey = natureKey(label);
-  for (const item of listNatures()) {
+  const pool =
+    companyId == null ? listNatures().filter((item) => item.company_id == null) : listNatures(companyId);
+  for (const item of pool) {
     if (ignoreId !== undefined && item.id === ignoreId) continue;
     if (item.account_code && natureKey(item.account_code) === codeKey) {
-      return { ok: false, reason: "已有相同科目編號。" };
+      return { ok: false, reason: "此公司已有相同科目編號。" };
     }
     if (natureKey(item.label) === labelKey) {
-      return { ok: false, reason: "已有相同性質。" };
+      return { ok: false, reason: "此公司已有相同性質。" };
     }
   }
   return null;
