@@ -1406,6 +1406,12 @@ table.sheet th.sheet-col-head.num {
 
 /* Desktop: the filter box should not set the column width; the data does. */
 @media (min-width: 721px) {
+  /* Long options (e.g. a full mall address) must not widen the column. */
+  select.sheet-col-filter {
+    max-width: 11rem;
+    text-overflow: ellipsis;
+  }
+
   .sheet-col-filter {
     min-width: 0;
     font-size: 0.78rem;
@@ -1456,6 +1462,31 @@ table.sheet tr.sheet-editing td.unclaimed-date {
 table.sheet td.sheet-clip {
   white-space: normal;
   max-width: 14rem;
+}
+
+/* Long company names wrap to two lines instead of widening the column. */
+table.sheet td.sheet-wrap {
+  white-space: normal;
+  min-width: 7rem;
+  max-width: 10rem;
+}
+
+/* 已付日期: badge + date on one line, 今日 / 清除 underneath. */
+table.sheet .reimburse-cell {
+  flex-wrap: wrap;
+  max-width: 11.5rem;
+}
+
+table.sheet .paid-shortcuts {
+  flex-basis: 100%;
+  margin-top: 0.2rem !important;
+}
+
+table.sheet .paid-shortcuts .btn {
+  min-height: 1.7rem;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.75rem;
+  border-radius: 0.4rem;
 }
 
 .reimburse-cell {
