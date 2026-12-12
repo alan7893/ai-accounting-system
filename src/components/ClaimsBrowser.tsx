@@ -1370,7 +1370,7 @@ export function ClaimsBrowser({
                             <div>{row.vendor_name || "—"}</div>
                             {row.description ? <div className="sheet-sub">{row.description}</div> : null}
                           </td>
-                          <td>{row.company_name || "—"}</td>
+                          <td className="sheet-wrap">{row.company_name || "—"}</td>
                           {tab === "employee" ? (
                             <td>{(row as EmployeeClaim).claim_day || "—"}</td>
                           ) : null}
@@ -1516,7 +1516,7 @@ function PaidShortcuts({
   onClear: () => void;
 }) {
   return (
-    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.35rem" }}>
+    <div className="paid-shortcuts" style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.35rem" }}>
       <button type="button" className="btn btn-secondary" disabled={busy} onClick={onToday}>
         今日
       </button>
