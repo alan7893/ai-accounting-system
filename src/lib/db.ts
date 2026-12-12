@@ -106,6 +106,7 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "companies", "sheet_id", "sheet_id TEXT");
   ensureColumn(db, "companies", "drive_folder_id", "drive_folder_id TEXT");
   ensureColumn(db, "companies", "debit_account_code", "debit_account_code TEXT");
+  ensureColumn(db, "companies", "year_end_month", "year_end_month INTEGER");
   db.exec(`
     CREATE TABLE IF NOT EXISTS bank_statements (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -420,7 +421,7 @@ export function listCompanies(): Company[] {
   );
   const rows = db
     .prepare(
-      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
+      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, year_end_month, created_at, updated_at
        FROM companies
        ORDER BY name COLLATE NOCASE ASC`,
     )
@@ -437,7 +438,7 @@ export function listCompanies(): Company[] {
 export function getCompany(id: number): Company | undefined {
   return getDb()
     .prepare(
-      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, created_at, updated_at
+      `SELECT id, name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, year_end_month, created_at, updated_at
        FROM companies WHERE id = ?`,
     )
     .get(id) as Company | undefined;
@@ -453,6 +454,7 @@ export type CompanyInput = {
   sheet_id?: string | null;
   drive_folder_id?: string | null;
   debit_account_code?: string | null;
+  year_end_month?: number | null;
 };
 
 function companyParams(input: CompanyInput, existing?: Company) {
@@ -469,7 +471,13 @@ function companyParams(input: CompanyInput, existing?: Company) {
     sheet_id: extractGoogleId(pick("sheet_id")),
     drive_folder_id: extractGoogleId(pick("drive_folder_id")),
     debit_account_code: emptyToNull(pick("debit_account_code")),
+    year_end_month: normalizeYearEndMonth(pick("year_end_month")),
   };
+}
+
+function normalizeYearEndMonth(value: unknown): number | null {
+  const n = Number(value);
+  return value != null && value !== "" && Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
 }
 
 /** Accepts a bare id or a Google Sheets / Drive URL and returns the id. */
@@ -486,8 +494,8 @@ export function createCompany(input: CompanyInput): Company {
   assertVoucherPrefixFree(params.voucher_prefix, null);
   const result = getDb()
     .prepare(
-      `INSERT INTO companies (name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code)
-       VALUES (@name, @br_number, @tax_id, @notes, @voucher_prefix, @voucher_start, @sheet_id, @drive_folder_id, @debit_account_code)`,
+      `INSERT INTO companies (name, br_number, tax_id, notes, voucher_prefix, voucher_start, sheet_id, drive_folder_id, debit_account_code, year_end_month)
+       VALUES (@name, @br_number, @tax_id, @notes, @voucher_prefix, @voucher_start, @sheet_id, @drive_folder_id, @debit_account_code, @year_end_month)`,
     )
     .run(params);
   adoptOrphanNatures(getDb());
@@ -511,6 +519,7 @@ export function updateCompany(id: number, input: CompanyInput): Company | undefi
            sheet_id = @sheet_id,
            drive_folder_id = @drive_folder_id,
            debit_account_code = @debit_account_code,
+           year_end_month = @year_end_month,
            updated_at = datetime('now')
        WHERE id = @id`,
     )

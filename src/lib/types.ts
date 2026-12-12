@@ -14,6 +14,8 @@ export type Company = {
   drive_folder_id: string | null;
   /** Bank account (2xxx code) a 扣賬卡 row uses by default. */
   debit_account_code: string | null;
+  /** Financial year ends at the end of this month (1–12), e.g. 11 = 30 Nov. */
+  year_end_month?: number | null;
   /** Next voucher this company will get, e.g. "SA-0003" (list views only). */
   next_voucher_label?: string | null;
   created_at: string;
