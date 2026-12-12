@@ -7,7 +7,7 @@ type Mode = "boss" | "director_ca" | "bank";
 
 const TITLES: Record<Mode, { title: string; lead: string }> = {
   boss: { title: "新增老闆 claim", lead: "公司付現金畀董事。已付日期留空 = 未付。" },
-  director_ca: { title: "新增 Director C/A", lead: "董事代付，抵銷董事往來。" },
+  director_ca: { title: "新增 Director C/A", lead: "Cr：董事代付公司開支；Dr：公司銀行過數俾董事。" },
   bank: { title: "新增銀行支出", lead: "銀行直接付，例如薪金、董事袍金、銀行收費。" },
 };
 

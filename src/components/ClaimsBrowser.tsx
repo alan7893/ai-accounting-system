@@ -5,6 +5,7 @@ import { FormEvent, Fragment, type ReactNode, type RefObject, useEffect, useMemo
 import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
 import { keepSelectedTabInView } from "@/lib/tab-scroll";
+import { fiscalYearsOf } from "@/lib/fiscal-year";
 import {
   ALAN_CLAIM_TAB_NAME,
   alanClaimSheetUrl,
@@ -333,6 +334,8 @@ export function ClaimsBrowser({
 }: Props) {
   const [tab, setTab] = useState<DocumentsTab>(initialTab);
   const [companyId, setCompanyId] = useState(initialCompanyId);
+  /** Director C/A financial-year tab ("" = all years). */
+  const [fyKey, setFyKey] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [paidStatus, setPaidStatus] = useState("");
@@ -368,7 +371,32 @@ export function ClaimsBrowser({
   const editFormRef = useRef<HTMLFormElement>(null);
   const highlightedRowRef = useRef<HTMLElement | null>(null);
 
-  const tableColumns = useMemo(() => columnsForTab(tab), [tab]);
+  // One company picked: its name in every row adds nothing.
+  const tableColumns = useMemo(
+    () => columnsForTab(tab).filter((column) => !(companyId && column.id === "company_name")),
+    [tab, companyId],
+  );
+
+  const yearEndMonth = companies.find((company) => String(company.id) === companyId)?.year_end_month ?? null;
+  const fiscalYears = useMemo(() => {
+    if (tab !== "director_ca" || !companyId || !yearEndMonth) return [];
+    return fiscalYearsOf(
+      directorClaims.filter((row) => String(row.company_id) === companyId).map((row) => row.document_date),
+      yearEndMonth,
+    );
+  }, [tab, companyId, yearEndMonth, directorClaims]);
+  const activeFy = fiscalYears.find((fy) => fy.key === fyKey) ?? null;
+  /** Director C/A balance (Cr − Dr) of everything dated before the chosen year. */
+  const caOpening = useMemo(() => {
+    if (!activeFy) return null;
+    let balance = 0;
+    for (const row of directorClaims) {
+      if (String(row.company_id) !== companyId) continue;
+      if (!row.document_date || row.document_date >= activeFy.from) continue;
+      balance += (isCaDebit(row) ? -1 : 1) * (Number(row.amount) || 0);
+    }
+    return balance;
+  }, [activeFy, directorClaims, companyId]);
 
   const rows = useMemo(() => {
     const list =
@@ -381,8 +409,15 @@ export function ClaimsBrowser({
             : tab === "bank"
               ? bankClaims
               : cheques;
-    return list.filter((row) => !companyId || String(row.company_id) === companyId);
-  }, [tab, employeeClaims, bossClaims, directorClaims, bankClaims, cheques, companyId]);
+    return list.filter(
+      (row) =>
+        (!companyId || String(row.company_id) === companyId) &&
+        (!activeFy ||
+          (row.document_date != null &&
+            row.document_date >= activeFy.from &&
+            row.document_date <= activeFy.to)),
+    );
+  }, [tab, employeeClaims, bossClaims, directorClaims, bankClaims, cheques, companyId, activeFy]);
 
   const displayedRows = useMemo(() => {
     const filtered = applyColumnFilters(rows, columnFilters, (row, column) =>
@@ -412,8 +447,9 @@ export function ClaimsBrowser({
       if (isCaDebit(row)) dr += amount;
       else cr += amount;
     }
-    return { cr, dr, balance: cr - dr };
-  }, [displayedRows, tab]);
+    const opening = caOpening ?? 0;
+    return { cr, dr, opening, hasOpening: caOpening != null, balance: opening + cr - dr };
+  }, [displayedRows, tab, caOpening]);
   const paidCount = displayedRows.filter((row) => statusFromPaidAt(row.paid_at) === "paid").length;
   const unpaidCount = displayedRows.length - paidCount;
 
@@ -997,11 +1033,11 @@ export function ClaimsBrowser({
   return (
     <div className="list-page">
       <section className="panel ledger-panel rise">
-        <div className="company-tabs" role="tablist" aria-label="公司" ref={keepSelectedTabInView}>
+        <div className="company-tabs folder-tabs" role="tablist" aria-label="公司" ref={keepSelectedTabInView}>
           <button
             type="button"
             role="tab"
-            className="company-tab"
+            className="company-tab folder-tab"
             aria-selected={companyId === ""}
             onClick={() => setCompanyId("")}
           >
@@ -1012,7 +1048,7 @@ export function ClaimsBrowser({
               key={company.id}
               type="button"
               role="tab"
-              className="company-tab"
+              className="company-tab folder-tab"
               title={company.name}
               aria-selected={companyId === String(company.id)}
               onClick={() => setCompanyId(String(company.id))}
@@ -1046,6 +1082,32 @@ export function ClaimsBrowser({
             </button>
           ))}
         </div>
+        {tab === "director_ca" && companyId ? (
+          fiscalYears.length > 0 ? (
+            <div className="fy-tabs" role="tablist" aria-label="財政年度">
+              <button type="button" role="tab" className="fy-tab" aria-selected={!activeFy} onClick={() => setFyKey("")}>
+                全部年度
+              </button>
+              {fiscalYears.map((fy) => (
+                <button
+                  key={fy.key}
+                  type="button"
+                  role="tab"
+                  className="fy-tab"
+                  title={`${fy.from} 至 ${fy.to}`}
+                  aria-selected={activeFy?.key === fy.key}
+                  onClick={() => setFyKey(fy.key)}
+                >
+                  {fy.label}
+                </button>
+              ))}
+            </div>
+          ) : !yearEndMonth ? (
+            <p className="field-note" style={{ marginTop: "0.65rem" }}>
+              喺「<Link className="file-link" href="/companies">公司</Link>」設定年結月份，就可以按財政年度分頁。
+            </p>
+          ) : null
+        ) : null}
         {(() => {
           const selected = companies.find((company) => String(company.id) === companyId);
           if (!selected?.sheet_id) return null;
@@ -1229,14 +1291,36 @@ export function ClaimsBrowser({
         {caTotals ? (
           <>
             <p className="hero-total">
-              {caTotals.balance >= 0 ? "" : "−"}
               {money(Math.abs(caTotals.balance))}
+              <span className="ca-owe">{caTotals.balance >= 0 ? "公司欠董事" : "董事欠公司"}</span>
             </p>
+            <div className="ca-formula" aria-label="計法">
+              {caTotals.hasOpening ? (
+                <>
+                  <span className="ca-term is-open">
+                    <span className="ca-term-label">年初結餘</span>
+                    <span className="ca-term-value">{caTotals.opening < 0 ? "−" : ""}{money(Math.abs(caTotals.opening))}</span>
+                  </span>
+                  <span className="ca-op">+</span>
+                </>
+              ) : null}
+              <span className="ca-term is-cr">
+                <span className="ca-term-label">Cr 董事代付（費用）</span>
+                <span className="ca-term-value">{money(caTotals.cr)}</span>
+              </span>
+              <span className="ca-op">−</span>
+              <span className="ca-term is-dr">
+                <span className="ca-term-label">Dr 公司付董事</span>
+                <span className="ca-term-value">{money(caTotals.dr)}</span>
+              </span>
+              <span className="ca-op">=</span>
+              <span className="ca-term is-total">
+                <span className="ca-term-label">{caTotals.balance >= 0 ? "公司欠董事" : "董事欠公司"}</span>
+                <span className="ca-term-value">{caTotals.balance < 0 ? "−" : ""}{money(Math.abs(caTotals.balance))}</span>
+              </span>
+            </div>
             <p className="hero-note">
-              {caTotals.balance >= 0 ? "公司欠董事" : "董事欠公司"}（Cr − Dr）· 只計目前列表 · 未換匯
-            </p>
-            <p className="hero-note ca-balance">
-              Cr 董事代付 {money(caTotals.cr)} − Dr 公司付董事 {money(caTotals.dr)}
+              正數＝公司欠董事，負數＝董事欠公司 · {activeFy ? `${activeFy.label} 年度（${activeFy.from} 至 ${activeFy.to}）` : "全部年度"} · 只計目前列表 · 未換匯
             </p>
           </>
         ) : (
@@ -1443,7 +1527,7 @@ export function ClaimsBrowser({
                             <div>{row.vendor_name || "—"}</div>
                             {row.description ? <div className="sheet-sub">{row.description}</div> : null}
                           </td>
-                          <td className="sheet-wrap">{row.company_name || "—"}</td>
+                          {companyId ? null : <td className="sheet-wrap">{row.company_name || "—"}</td>}
                           {tab === "employee" ? (
                             <td>{(row as EmployeeClaim).claim_day || "—"}</td>
                           ) : null}

@@ -20,6 +20,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
   const [sheet, setSheet] = useState("");
   const [folder, setFolder] = useState("");
   const [debitCode, setDebitCode] = useState("");
+  const [yearEnd, setYearEnd] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +42,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
     setSheet("");
     setFolder("");
     setDebitCode("");
+    setYearEnd("");
   }
 
   function startEdit(company: Company) {
@@ -54,6 +56,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
     setSheet(company.sheet_id || "");
     setFolder(company.drive_folder_id || "");
     setDebitCode(company.debit_account_code || "");
+    setYearEnd(company.year_end_month ? String(company.year_end_month) : "");
     setMessage(null);
     setError(null);
   }
@@ -80,6 +83,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
         sheet_id: sheet,
         drive_folder_id: folder,
         debit_account_code: debitCode,
+        year_end_month: yearEnd ? Number(yearEnd) : null,
       };
       const res = await fetch(
         editingId ? `/api/companies/${editingId}` : "/api/companies",
@@ -183,6 +187,18 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
               </select>
             </div>
           ) : null}
+          <div className="field">
+            <label htmlFor="year-end">年結月份</label>
+            <select id="year-end" value={yearEnd} onChange={(e) => setYearEnd(e.target.value)}>
+              <option value="">—</option>
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                <option key={m} value={m}>
+                  {m} 月底
+                </option>
+              ))}
+            </select>
+            <p className="field-note">Director C/A 會按呢個分財政年度。</p>
+          </div>
           <div className="field" style={{ gridColumn: "1 / -1" }}>
             <label htmlFor="notes">備註</label>
             <textarea id="notes" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />

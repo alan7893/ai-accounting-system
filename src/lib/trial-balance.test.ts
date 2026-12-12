@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createBossClaim } from "@/lib/claims-db";
 import { closeDb, createCompany, createNature, getDb } from "@/lib/db";
-import { buildTrialBalance, computeTrialBalance, replaceOpenings } from "@/lib/trial-balance";
+import { accountEntries, buildTrialBalance, computeTrialBalance, replaceOpenings } from "@/lib/trial-balance";
 
 describe("computeTrialBalance", () => {
   it("adds postings after the opening date and stays balanced", () => {
@@ -31,6 +31,21 @@ describe("computeTrialBalance", () => {
     assert.equal(tb.totals.closing, 0);
     assert.equal(tb.postings, 2);
     assert.deepEqual(tb.skipped, { noDate: 1, beforeOpening: 1, foreignCurrency: 0 });
+  });
+});
+
+describe("accountEntries", () => {
+  it("lists both sides of one account inside the window", () => {
+    const postings = [
+      { date: "2025-12-05", amount: 80, currency: "HKD", debit_code: "6000-0009", debit_name: "Meal", credit_code: "3000-0002", credit_name: "Director C/A" },
+      { date: "2025-12-01", amount: 200, currency: "HKD", debit_code: "3000-0002", debit_name: "Director C/A", credit_code: "2000-0001", credit_name: "Bank" },
+      { date: "2025-11-01", amount: 9, currency: "HKD", debit_code: "3000-0002", debit_name: "Director C/A", credit_code: "2000-0001", credit_name: "Bank" },
+    ];
+    const rows = accountEntries({ postings, asOf: "2025-11-30", to: "2026-11-30", key: "3000-0002" });
+    assert.deepEqual(rows.map((r) => [r.date, r.side, r.amount, r.other_code]), [
+      ["2025-12-01", "dr", 200, "2000-0001"],
+      ["2025-12-05", "cr", 80, "6000-0009"],
+    ]);
   });
 });
 

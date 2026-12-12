@@ -1,6 +1,7 @@
 import { hongKongToday } from "@/lib/claims-db";
 import { listCompanies } from "@/lib/db";
-import { buildTrialBalance, type TbLine } from "@/lib/trial-balance";
+import Link from "next/link";
+import { accountKey, buildTrialBalance, type TbEntry, type TbLine } from "@/lib/trial-balance";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,7 @@ function isPnl(line: TbLine): boolean {
 export default async function TrialBalancePage({
   searchParams,
 }: {
-  searchParams: Promise<{ companyId?: string | string[]; to?: string | string[] }>;
+  searchParams: Promise<{ companyId?: string | string[]; to?: string | string[]; account?: string | string[] }>;
 }) {
   const params = await searchParams;
   const companies = listCompanies();
@@ -35,7 +36,20 @@ export default async function TrialBalancePage({
     companies[0];
   const toParam = first(params.to);
   const to = toParam && /^\d{4}-\d{2}-\d{2}$/.test(toParam) ? toParam : hongKongToday();
-  const tb = company ? buildTrialBalance({ companyId: company.id, to }) : null;
+  const account = first(params.account) || null;
+  const tb = company ? buildTrialBalance({ companyId: company.id, to, account }) : null;
+  const pageHref = (key?: string) => {
+    const q = new URLSearchParams({ companyId: String(company?.id ?? ""), to });
+    if (key) q.set("account", key);
+    return `/trial-balance?${q.toString()}${key ? "#tb-detail" : ""}`;
+  };
+  const picked = tb && account ? tb.lines.find((l) => accountKey(l.account_code, l.account_name) === account) : null;
+  const docHref = (entry: TbEntry) => {
+    if (!entry.ref || !company) return null;
+    const q = new URLSearchParams({ companyId: String(company.id), tab: entry.ref.tab });
+    if (entry.ref.voucher_no != null) q.set("voucher", String(entry.ref.voucher_no));
+    return `/?${q.toString()}`;
+  };
   const pnl = tb ? tb.lines.filter(isPnl) : [];
   const income = pnl.filter((l) => l.account_code.startsWith("5")).reduce((a, l) => a + l.movement, 0);
   const expense = pnl.filter((l) => l.account_code.startsWith("6")).reduce((a, l) => a + l.movement, 0);
@@ -115,10 +129,23 @@ export default async function TrialBalancePage({
                     </tr>
                   </thead>
                   <tbody>
-                    {tb.lines.map((line) => (
-                      <tr key={line.account_code || line.account_name} className={line.account_code ? undefined : "tb-unclassified"}>
+                    {tb.lines.map((line) => {
+                      const key = accountKey(line.account_code, line.account_name);
+                      return (
+                      <tr
+                        key={key}
+                        className={[line.account_code ? "" : "tb-unclassified", key === account ? "tb-picked" : ""].join(" ").trim() || undefined}
+                      >
                         <td>{line.account_code || "—"}</td>
-                        <td>{line.account_name}</td>
+                        <td>
+                          {line.count > 0 ? (
+                            <Link className="file-link" href={pageHref(key)} scroll={false} title="睇明細">
+                              {line.account_name}
+                            </Link>
+                          ) : (
+                            line.account_name
+                          )}
+                        </td>
                         <td className="num">{money(line.opening)}</td>
                         <td className="num">{money(line.debit)}</td>
                         <td className="num">{money(-line.credit)}</td>
@@ -126,7 +153,8 @@ export default async function TrialBalancePage({
                         <td className="num">{money(line.closing)}</td>
                         <td className="num">{line.count || "–"}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                   <tfoot>
                     <tr>
@@ -142,9 +170,75 @@ export default async function TrialBalancePage({
                 </table>
               </div>
               <p className="page-lead" style={{ marginTop: "0.75rem" }}>
-                未有科目編號嘅行（未分類）即係單據冇揀性質，或者性質唔喺設定嘅科目表。收入未入網站，所以收入科目只會有期初。
+                撳科目名睇嗰個科目嘅單據明細。未有科目編號嘅行（未分類）即係單據冇揀性質，或者性質唔喺設定嘅科目表。收入未入網站，所以收入科目只會有期初。
               </p>
             </section>
+
+            {picked && tb.entries ? (
+              <section className="panel rise card-pad" id="tb-detail">
+                <div className="title-row">
+                  <h2 className="page-title" style={{ fontSize: "1.15rem" }}>
+                    {picked.account_code ? `${picked.account_code} ` : ""}
+                    {picked.account_name} · 明細
+                  </h2>
+                  <Link className="btn btn-secondary btn-sm" href={pageHref()} scroll={false}>
+                    關閉
+                  </Link>
+                </div>
+                <p className="page-lead">
+                  期初 {money(picked.opening)} + Dr {money(picked.debit)} − Cr {money(picked.credit)} = 期末 {money(picked.closing)} · {tb.entries.length} 行
+                </p>
+                <div className="sheet-scroll" role="region" tabIndex={0} aria-label="科目明細">
+                  <table className="sheet tb-table">
+                    <thead>
+                      <tr>
+                        <th>日期</th>
+                        <th>憑證</th>
+                        <th>商戶／說明</th>
+                        <th>對方科目</th>
+                        <th className="num">Dr</th>
+                        <th className="num">Cr</th>
+                        <th className="num">累計</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        let running = picked.opening;
+                        return tb.entries.map((entry, index) => {
+                          running += entry.side === "dr" ? entry.amount : -entry.amount;
+                          const href = docHref(entry);
+                          return (
+                            <tr key={`${entry.ref?.tab}-${entry.ref?.id}-${entry.side}-${index}`}>
+                              <td>{entry.date}</td>
+                              <td>
+                                {href ? (
+                                  <Link className="file-link" href={href}>
+                                    {entry.ref?.voucher_label || "開單據"}
+                                  </Link>
+                                ) : (
+                                  entry.ref?.voucher_label || "—"
+                                )}
+                              </td>
+                              <td className="sheet-clip">
+                                <div>{entry.ref?.vendor || "—"}</div>
+                                {entry.ref?.description ? <div className="sheet-sub">{entry.ref.description}</div> : null}
+                              </td>
+                              <td>
+                                {entry.other_code ? `${entry.other_code} ` : ""}
+                                {entry.other_name}
+                              </td>
+                              <td className="num">{entry.side === "dr" ? money(entry.amount) : ""}</td>
+                              <td className="num">{entry.side === "cr" ? money(-entry.amount) : ""}</td>
+                              <td className="num">{money(running)}</td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : null}
           </>
         ) : null}
       </div>

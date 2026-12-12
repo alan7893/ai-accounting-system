@@ -13,6 +13,7 @@ const companySchema = z.object({
   sheet_id: z.string().trim().max(300).optional().nullable(),
   drive_folder_id: z.string().trim().max(300).optional().nullable(),
   debit_account_code: z.string().trim().max(32).optional().nullable(),
+  year_end_month: z.coerce.number().int().min(1).max(12).optional().nullable(),
 });
 
 type Params = { params: Promise<{ id: string }> };

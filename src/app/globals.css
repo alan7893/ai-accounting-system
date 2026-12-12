@@ -2362,3 +2362,278 @@ table.tb-table tfoot th {
 table.tb-table tr.tb-unclassified td {
   color: #b45309;
 }
+
+/* Company folder tabs: one tab per company, the picked one joins the panel. */
+.company-tabs.folder-tabs {
+  gap: 0;
+  padding: 0 0.4rem;
+  align-items: flex-end;
+  border-bottom: 2px solid var(--ink) !important;
+  overflow-y: hidden;
+}
+.company-tabs.folder-tabs .folder-tab {
+  position: relative;
+  margin: 0 -0.35rem 0 0;
+  min-height: 40px;
+  padding: 0.5rem 1.35rem 0.4rem;
+  border: 2px solid var(--line);
+  border-bottom: none;
+  border-radius: 0.9rem 0.9rem 0 0;
+  background: #eef0f2;
+  color: var(--muted);
+  font-weight: 500;
+  clip-path: polygon(0.55rem 0, calc(100% - 0.55rem) 0, 100% 100%, 0 100%);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.company-tabs.folder-tabs .folder-tab:hover {
+  background: #e2e6ea;
+  color: var(--ink);
+}
+.company-tabs.folder-tabs .folder-tab[aria-selected="true"] {
+  z-index: 2;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+  font-weight: 700;
+  min-height: 46px;
+}
+
+/* Director C/A financial-year tabs. */
+.fy-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.7rem;
+}
+.fy-tab {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted);
+  border-radius: 0.5rem;
+  padding: 0.3rem 0.75rem;
+  min-height: 34px;
+  font: inherit;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.fy-tab[aria-selected="true"] {
+  background: #e3f1ea;
+  border-color: #1f6a45;
+  color: #1f6a45;
+  font-weight: 700;
+}
+
+/* Director C/A balance written out as a sum. */
+.hero-total .ca-owe {
+  margin-left: 0.6rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+.ca-formula {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.45rem;
+  margin: 0.75rem 0 0.4rem;
+}
+.ca-term {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.6rem;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  min-width: 8.5rem;
+}
+.ca-term-label {
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+.ca-term-value {
+  font-size: 1.1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ca-term.is-cr {
+  background: #e3f1ea;
+  border-color: #7cc4a0;
+  color: #14573a;
+  box-shadow: 0 0 0 3px rgba(124, 196, 160, 0.35);
+}
+.ca-term.is-cr .ca-term-value {
+  font-size: 1.3rem;
+}
+.ca-term.is-dr {
+  background: #fde8e8;
+  border-color: #f0a8a8;
+  color: #8f2323;
+}
+.ca-term.is-total {
+  background: #fff;
+  border-color: #fff;
+  color: var(--ink);
+}
+.ca-op {
+  align-self: center;
+  font-size: 1.3rem;
+  font-weight: 700;
+  opacity: 0.9;
+}
+@media (max-width: 520px) {
+  .ca-term {
+    min-width: 0;
+    flex: 1 1 40%;
+  }
+}
+
+/* New Director C/A row: pick Cr or Dr first. */
+.field-label {
+  display: block;
+  font-weight: 600;
+  font-size: 0.9rem;
+  margin-bottom: 0.35rem;
+}
+.ca-side-pick {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem;
+}
+.ca-side-option {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  text-align: left;
+  padding: 0.65rem 0.8rem;
+  border: 2px solid var(--line);
+  border-radius: 0.7rem;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.ca-side-option span {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.ca-side-option.is-cr[aria-checked="true"] {
+  border-color: #1f6a45;
+  background: #e3f1ea;
+}
+.ca-side-option.is-dr[aria-checked="true"] {
+  border-color: #a12a2a;
+  background: #fde8e8;
+}
+table.tb-table tr.tb-picked td {
+  background: #fff7e0;
+}
+
+/* 設定 → 記帳指引 */
+.guide-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+.guide-h {
+  margin: 1.2rem 0 0.55rem;
+  font-size: 1rem;
+  font-weight: 700;
+}
+.guide-flow {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  max-width: 34rem;
+  margin-inline: auto;
+}
+.guide-step {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.6rem 0.85rem;
+  margin-bottom: 1.6rem;
+  border: 2px solid var(--ink);
+  border-radius: 0.7rem;
+  background: #fff;
+  text-align: center;
+}
+.guide-step:nth-child(3) {
+  border-style: dashed;
+  background: #fff7e0;
+}
+.guide-step:last-child {
+  margin-bottom: 0;
+  background: var(--ink);
+  color: #fff;
+}
+.guide-step span {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.guide-step:last-child span {
+  color: #d7dde2;
+}
+.guide-arrow {
+  position: absolute;
+  left: 50%;
+  bottom: -1.55rem;
+  transform: translateX(-50%);
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--ink) !important;
+}
+.guide-cases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.6rem;
+}
+.guide-case {
+  border: 1px solid var(--line);
+  border-left-width: 5px;
+  border-radius: 0.6rem;
+  padding: 0.65rem 0.8rem;
+  background: #fff;
+}
+.guide-case p {
+  margin: 0 0 0.3rem;
+}
+.guide-when {
+  font-weight: 600;
+}
+.guide-tab {
+  font-weight: 700;
+}
+.guide-entry {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+.guide-note {
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.guide-case.tone-bank { border-left-color: #2f5d8a; }
+.guide-case.tone-cr { border-left-color: #1f6a45; background: #f3faf6; }
+.guide-case.tone-dr { border-left-color: #a12a2a; background: #fdf5f5; }
+.guide-case.tone-boss { border-left-color: #c59b27; }
+.guide-case.tone-staff { border-left-color: #6b5aa6; }
+.guide-case.tone-cheque { border-left-color: #5c6a64; }
+.guide-text p,
+.guide-checks li {
+  margin: 0 0 0.45rem;
+  line-height: 1.55;
+}
+.guide-checks {
+  padding-left: 1.2rem;
+}

@@ -101,6 +101,8 @@ export function ClaimComposer({
   );
   const [writerName, setWriterName] = useState("");
   const [counterCode, setCounterCode] = useState("");
+  /** Director C/A: "cr" = director paid for the company, "dr" = company paid the director. */
+  const [caSide, setCaSide] = useState<"cr" | "dr">("cr");
   const [bankCode, setBankCode] = useState("");
   /** Last bank picked per company (this browser only). */
   const [lastDebitBank, setLastDebitBank] = useState<Record<string, string>>({});
@@ -362,8 +364,9 @@ export function ClaimComposer({
         }
       } else if (mode === "director_ca") {
         form.append("boss_name", bossName.trim() || DEFAULT_BOSS_NAME);
-        form.append("counter_account_code", counterValue);
+        form.append("counter_account_code", caSide === "dr" ? bankValue : counterValue);
         form.append("ledger_kind", "director_ca");
+        form.append("ca_side", caSide);
       } else {
         form.append("writer_name", writerName.trim());
         form.append("bank_account_code", bankValue);
@@ -578,7 +581,38 @@ export function ClaimComposer({
             />
           </div>
         ) : null}
-        {mode === "boss" || mode === "bank" ? (
+        {mode === "director_ca" ? (
+          <div className="field" style={{ gridColumn: "1 / -1" }}>
+            <span className="field-label">方向 *</span>
+            <div className="ca-side-pick" role="radiogroup" aria-label="Director C/A 方向">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={caSide === "cr"}
+                className="ca-side-option is-cr"
+                onClick={() => setCaSide("cr")}
+              >
+                <strong>Cr 董事代付</strong>
+                <span>董事自己俾錢買公司嘢（有收據），公司欠董事</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={caSide === "dr"}
+                className="ca-side-option is-dr"
+                onClick={() => {
+                  setCaSide("dr");
+                  const director = accounts.director.find((a) => a.code === counterValue) ?? accounts.director[0];
+                  if (!nature && director) setNature(director.name);
+                }}
+              >
+                <strong>Dr 公司付董事</strong>
+                <span>公司銀行過數俾董事（還款、出糧抵銷），冇收據都得</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {mode === "boss" || mode === "bank" || (mode === "director_ca" && caSide === "dr") ? (
           <div className="field">
             <label htmlFor={`${idPrefix}-debit-bank`}>付款帳戶</label>
             <select
@@ -594,7 +628,7 @@ export function ClaimComposer({
             </select>
           </div>
         ) : null}
-        {mode === "director_ca" ? (
+        {mode === "director_ca" && caSide === "cr" ? (
           <div className="field">
             <label htmlFor={`${idPrefix}-counter`}>董事往來帳戶</label>
             <select

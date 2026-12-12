@@ -1,5 +1,6 @@
 import { AiModelSelect } from "@/components/AiModelSelect";
 import { AutoExtractToggle } from "@/components/AutoExtractToggle";
+import { BookkeepingGuide } from "@/components/BookkeepingGuide";
 import { aiModelOptions, resolveAiConfig } from "@/lib/ai-model";
 import { NaturesManager } from "@/components/NaturesManager";
 import { getAiModelChoice, getAutoExtract, listCompanies, listNatures } from "@/lib/db";
@@ -19,6 +20,7 @@ export default function SettingsPage() {
         serverDefault={ai.ok && ai.config.id === null ? ai.config.model : null}
       />
       <NaturesManager initialNatures={natures} companies={companies} />
+      <BookkeepingGuide />
     </main>
   );
 }
