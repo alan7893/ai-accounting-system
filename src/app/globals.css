@@ -2349,3 +2349,16 @@ table.data td {
 .hero-note.ca-balance {
   margin-top: 0.3rem;
 }
+
+/* Trial balance */
+table.tb-table td.num,
+table.tb-table th.num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+table.tb-table tfoot th {
+  border-top: 2px solid currentColor;
+}
+table.tb-table tr.tb-unclassified td {
+  color: #b45309;
+}
