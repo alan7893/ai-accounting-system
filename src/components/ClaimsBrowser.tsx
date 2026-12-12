@@ -1294,6 +1294,7 @@ export function ClaimsBrowser({
                               <input
                                 className="sheet-col-filter"
                                 type="search"
+                                size={1}
                                 enterKeyHint="search"
                                 placeholder="包含…"
                                 aria-label={`篩選${column.label}`}
