@@ -13,6 +13,10 @@ import {
   type CompanyAccountRow,
 } from "@/lib/payment";
 import type { Company } from "@/lib/types";
+import { shrinkImage } from "@/lib/shrink-image";
+
+/** Stop waiting for the AI after this long; the form stays open for manual input. */
+const EXTRACT_TIMEOUT_MS = 40_000;
 
 export type ClaimComposerMode = "employee" | "boss" | "director_ca" | "bank" | "cheque";
 
@@ -131,6 +135,8 @@ export function ClaimComposer({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const extractAbort = useRef<{ controller: AbortController; reason: "user" | "timeout" | null } | null>(null);
+  const fileToken = useRef(0);
   const [saving, setSaving] = useState(false);
 
   const accounts = useMemo(() => {
@@ -169,7 +175,20 @@ export function ClaimComposer({
     setClaimDaySource(source);
   }
 
-  function assignFile(next: File | null) {
+  function stopExtract() {
+    if (extractAbort.current) {
+      extractAbort.current.reason = "user";
+      extractAbort.current.controller.abort();
+    }
+  }
+
+  async function assignFile(picked: File | null) {
+    const token = ++fileToken.current;
+    stopExtract();
+    // Claim day comes from the photo's own date, so read it from the original file.
+    if (picked && mode === "employee") void loadClaimDay(picked);
+    const next = picked ? await shrinkImage(picked) : null;
+    if (token !== fileToken.current) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(next);
     setStoredFile(null);
@@ -177,7 +196,6 @@ export function ClaimComposer({
     setNatureWarning(null);
     setHasWarranty(false);
     setPreviewUrl(next && next.type.startsWith("image/") ? URL.createObjectURL(next) : null);
-    if (next && mode === "employee") void loadClaimDay(next);
     if (next && autoExtract && extractionAvailable) void runExtract(next);
   }
 
@@ -228,11 +246,17 @@ export function ClaimComposer({
     setError(null);
     setInfo(null);
     setNatureWarning(null);
+    const job = { controller: new AbortController(), reason: null as "user" | "timeout" | null };
+    extractAbort.current = job;
+    const timer = window.setTimeout(() => {
+      job.reason = "timeout";
+      job.controller.abort();
+    }, EXTRACT_TIMEOUT_MS);
     try {
       const form = new FormData();
       form.append("file", target);
       if (companyId) form.append("company_id", companyId);
-      const res = await fetch("/api/extract", { method: "POST", body: form });
+      const res = await fetch("/api/extract", { method: "POST", body: form, signal: job.controller.signal });
       const data = (await res.json()) as {
         error?: string;
         file?: StoredFile & { path: string; name: string; mimeType: string };
@@ -295,8 +319,19 @@ export function ClaimComposer({
           : "已完成自動辨識。請核對發票日期與金額。報銷日不會自動填寫。",
       );
     } catch {
-      setError("無法連線到辨識服務。");
+      if (job.reason) {
+        setExtractionStatus("manual");
+        setInfo(
+          job.reason === "timeout"
+            ? "辨識超過 40 秒，已停止。請手動輸入；相片會喺儲存時一齊上載。"
+            : "已停止辨識。請手動輸入；相片會喺儲存時一齊上載。",
+        );
+      } else {
+        setError("無法連線到辨識服務。");
+      }
     } finally {
+      window.clearTimeout(timer);
+      if (extractAbort.current === job) extractAbort.current = null;
       setExtracting(false);
     }
   }
@@ -410,7 +445,7 @@ export function ClaimComposer({
           e.preventDefault();
           setDragOver(false);
           const dropped = e.dataTransfer.files?.[0];
-          if (dropped) assignFile(dropped);
+          if (dropped) void assignFile(dropped);
         }}
       >
         <div className="upload-actions">
@@ -440,14 +475,14 @@ export function ClaimComposer({
           accept="image/*"
           capture="environment"
           hidden
-          onChange={(e) => assignFile(e.target.files?.[0] || null)}
+          onChange={(e) => void assignFile(e.target.files?.[0] || null)}
         />
         <input
           ref={galleryInputRef}
           type="file"
           accept="image/*,application/pdf,.heic,.heif"
           hidden
-          onChange={(e) => assignFile(e.target.files?.[0] || null)}
+          onChange={(e) => void assignFile(e.target.files?.[0] || null)}
         />
       </div>
 
@@ -477,11 +512,16 @@ export function ClaimComposer({
         >
           {extracting ? "辨識中…" : "自動辨識"}
         </button>
+        {extracting ? (
+          <button type="button" className="btn btn-danger" onClick={stopExtract}>
+            停止辨識，手動輸入
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-secondary"
           onClick={() => {
-            assignFile(null);
+            void assignFile(null);
             if (fileInputRef.current) fileInputRef.current.value = "";
             if (galleryInputRef.current) galleryInputRef.current.value = "";
           }}
