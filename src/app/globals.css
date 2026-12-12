@@ -1098,6 +1098,125 @@ table.sheet tr.sheet-highlight td {
   margin: 0;
 }
 
+/* Phone layout of the claims list: one card per row (ClaimCards). */
+.claim-cards {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.claim-cards-sort {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.claim-cards-sort select {
+  flex: 1 1 auto;
+}
+
+.claim-card {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: #fff;
+  box-shadow: var(--shadow-soft);
+  min-width: 0;
+}
+
+.claim-card.is-editing {
+  background: #e7f2ec;
+  border-color: var(--brand);
+}
+
+.claim-card.is-highlight {
+  background: color-mix(in srgb, var(--gold) 20%, #fff);
+}
+
+.claim-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.claim-card-ref {
+  font-weight: 700;
+  color: var(--brand-deep);
+  font-size: 0.85rem;
+}
+
+.claim-card-amount {
+  font-weight: 700;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.claim-card-vendor {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.claim-card-desc {
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.claim-card-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.3rem 0.75rem;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.claim-card-meta div {
+  min-width: 0;
+}
+
+.claim-card-meta dt {
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.claim-card-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.claim-card-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.claim-card-paid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.claim-card-paid input[type="date"] {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.claim-card-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.claim-card-actions .btn {
+  flex: 1 1 0;
+}
+
 .sheet-scroll {
   overflow: auto;
   max-height: min(70vh, 760px);

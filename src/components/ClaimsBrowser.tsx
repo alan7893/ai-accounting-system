@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
 import { keepSelectedTabInView } from "@/lib/tab-scroll";
@@ -329,6 +329,8 @@ export function ClaimsBrowser({
   const [preview, setPreview] = useState<PreviewDoc | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [columnSort, setColumnSort] = useState<SortState | null>(null);
+  // Phones get one card per row instead of the wide table (see MOBILE_QUERY).
+  const narrow = useNarrowScreen();
   const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>(() => {
     if (initialVoucher != null && isBossTab(initialTab)) {
       return { voucher_no: { mode: "equals", value: String(initialVoucher) } };
@@ -341,7 +343,7 @@ export function ClaimsBrowser({
       : null,
   );
   const editFormRef = useRef<HTMLFormElement>(null);
-  const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
+  const highlightedRowRef = useRef<HTMLElement | null>(null);
 
   const tableColumns = useMemo(() => columnsForTab(tab), [tab]);
 
@@ -416,7 +418,7 @@ export function ClaimsBrowser({
     const node = highlightedRowRef.current;
     if (!node) return;
     node.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [highlightVoucher, displayedRows]);
+  }, [highlightVoucher, displayedRows, narrow]);
 
   function setRowsForTab(kind: DocumentsTab, next: EmployeeClaim[] | BossClaim[] | Cheque[]) {
     if (kind === "employee") setEmployeeClaims(next as EmployeeClaim[]);
@@ -672,6 +674,272 @@ export function ClaimsBrowser({
 
   const editingRow = rows.find((row) => row.id === editingId) ?? null;
   const today = hongKongToday();
+
+  const editForm =
+    editingRow && draft ? (
+        <form ref={editFormRef} className="edit-form" onSubmit={onSaveEdit}>
+          <p className="field-note">正在修改 #{editingRow.id}</p>
+          <div className="form-grid">
+            {tab === "employee" ? (
+              <>
+                <div className="field">
+                  <label htmlFor={`edit-employee-${editingRow.id}`}>員工姓名</label>
+                  <input
+                    id={`edit-employee-${editingRow.id}`}
+                    value={draft.employee_name || ""}
+                    onChange={(e) => setDraft({ ...draft, employee_name: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-claim-day-${editingRow.id}`}>報銷日</label>
+                  <input
+                    id={`edit-claim-day-${editingRow.id}`}
+                    type="date"
+                    value={draft.claim_day || ""}
+                    onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
+                  />
+                </div>
+              </>
+            ) : null}
+            {isBossTab(tab) ? (
+              <>
+                <div className="field">
+                  <label htmlFor={`edit-kind-${editingRow.id}`}>分類</label>
+                  <select
+                    id={`edit-kind-${editingRow.id}`}
+                    value={draft.ledger_kind ?? TAB_LEDGER_KIND[tab] ?? "reimbursement"}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        ledger_kind: e.target.value as BossLedgerKind,
+                        counter_account_code: "",
+                      })
+                    }
+                  >
+                    {(Object.keys(LEDGER_KIND_LABELS) as BossLedgerKind[]).map((kind) => (
+                      <option key={kind} value={kind}>
+                        {LEDGER_KIND_LABELS[kind]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-boss-${editingRow.id}`}>
+                    {draft.ledger_kind === "debit_card" ? "名稱" : "董事姓名"}
+                  </label>
+                  <input
+                    id={`edit-boss-${editingRow.id}`}
+                    value={draft.boss_name || ""}
+                    onChange={(e) => setDraft({ ...draft, boss_name: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-voucher-${editingRow.id}`}>憑證號</label>
+                  <input
+                    id={`edit-voucher-${editingRow.id}`}
+                    value={(editingRow as BossClaim).voucher_label ?? (editingRow as BossClaim).voucher_no ?? ""}
+                    readOnly
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-counter-${editingRow.id}`}>
+                    {draft.ledger_kind === "director_ca" ? "董事帳戶" : "付款帳戶"}
+                  </label>
+                  <select
+                    id={`edit-counter-${editingRow.id}`}
+                    value={draft.counter_account_code || ""}
+                    onChange={(e) => setDraft({ ...draft, counter_account_code: e.target.value })}
+                  >
+                    {(() => {
+                      const accounts = accountsFor(natures, draft.company_id);
+                      const list =
+                        draft.ledger_kind === "director_ca" ? accounts.director : accounts.bank;
+                      const current = draft.counter_account_code || "";
+                      const old = editingRow as BossClaim;
+                      const options =
+                        current && !findCounterAccount(list, current)
+                          ? [
+                              {
+                                code: current,
+                                name: current === old.counter_account_code ? old.counter_account_name || "" : "",
+                              },
+                              ...list,
+                            ]
+                          : list;
+                      return [{ code: "", name: "預設" }, ...options];
+                    })().map((account) => (
+                      <option key={account.code || "default"} value={account.code}>
+                        {account.code ? `${account.code} ${account.name}` : account.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            ) : null}
+            {tab === "cheque" ? (
+              <>
+                <div className="field">
+                  <label htmlFor={`edit-writer-${editingRow.id}`}>開票人</label>
+                  <input
+                    id={`edit-writer-${editingRow.id}`}
+                    value={draft.writer_name || ""}
+                    onChange={(e) => setDraft({ ...draft, writer_name: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-bank-${editingRow.id}`}>銀行帳戶</label>
+                  <select
+                    id={`edit-bank-${editingRow.id}`}
+                    value={draft.bank_account_code || ""}
+                    onChange={(e) =>
+                      setDraft({ ...draft, bank_account_code: e.target.value })
+                    }
+                  >
+                    {(() => {
+                      const list = accountsFor(natures, draft.company_id).bank;
+                      const current = draft.bank_account_code || "";
+                      return current && !findCounterAccount(list, current)
+                        ? [{ code: current, name: "（舊）" }, ...list]
+                        : list;
+                    })().map((account) => (
+                      <option key={account.code} value={account.code}>
+                        {account.code} {account.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-cheque-no-${editingRow.id}`}>支票號碼</label>
+                  <input
+                    id={`edit-cheque-no-${editingRow.id}`}
+                    value={draft.cheque_number || ""}
+                    onChange={(e) => setDraft({ ...draft, cheque_number: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-cheque-date-${editingRow.id}`}>支票日期</label>
+                  <input
+                    id={`edit-cheque-date-${editingRow.id}`}
+                    type="date"
+                    value={draft.cheque_date || ""}
+                    onChange={(e) => setDraft({ ...draft, cheque_date: e.target.value })}
+                  />
+                </div>
+              </>
+            ) : null}
+            <div className="field">
+              <label htmlFor={`edit-company-${editingRow.id}`}>公司</label>
+              <select
+                id={`edit-company-${editingRow.id}`}
+                value={draft.company_id}
+                onChange={(e) => setDraft({ ...draft, company_id: e.target.value })}
+              >
+                {companies.map((company) => (
+                  <option key={company.id} value={company.id}>
+                    {company.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-amount-${editingRow.id}`}>金額</label>
+              <input
+                id={`edit-amount-${editingRow.id}`}
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                value={draft.amount}
+                onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-currency-${editingRow.id}`}>貨幣</label>
+              <input
+                id={`edit-currency-${editingRow.id}`}
+                value={draft.currency}
+                onChange={(e) =>
+                  setDraft({ ...draft, currency: e.target.value.toUpperCase() })
+                }
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-doc-${editingRow.id}`}>發票日期</label>
+              <input
+                id={`edit-doc-${editingRow.id}`}
+                type="date"
+                value={draft.document_date}
+                onChange={(e) => setDraft({ ...draft, document_date: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-nature-${editingRow.id}`}>性質</label>
+              <NatureSelect
+                id={`edit-nature-${editingRow.id}`}
+                value={draft.nature}
+                natures={natures}
+                companyId={draft.company_id}
+                onChange={(value) => setDraft({ ...draft, nature: value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-paid-${editingRow.id}`}>已付日期</label>
+              <input
+                id={`edit-paid-${editingRow.id}`}
+                type="date"
+                value={draft.paid_at}
+                onChange={(e) => setDraft({ ...draft, paid_at: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-invoice-${editingRow.id}`}>發票號碼</label>
+              <input
+                id={`edit-invoice-${editingRow.id}`}
+                value={draft.invoice_number}
+                onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`edit-vendor-${editingRow.id}`}>商戶</label>
+              <input
+                id={`edit-vendor-${editingRow.id}`}
+                value={draft.vendor_name}
+                onChange={(e) => setDraft({ ...draft, vendor_name: e.target.value })}
+              />
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label htmlFor={`edit-desc-${editingRow.id}`}>說明</label>
+              <textarea
+                id={`edit-desc-${editingRow.id}`}
+                rows={2}
+                value={draft.description}
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+              />
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label
+                htmlFor={`edit-warranty-${editingRow.id}`}
+                style={{ display: "flex", gap: "0.55rem", alignItems: "center", cursor: "pointer" }}
+              >
+                <input
+                  id={`edit-warranty-${editingRow.id}`}
+                  type="checkbox"
+                  checked={Boolean(draft.has_warranty)}
+                  disabled={!editingRow.file_path}
+                  onChange={(e) => setDraft({ ...draft, has_warranty: e.target.checked })}
+                />
+                <span>有保養{!editingRow.file_path ? "（需有上傳檔案）" : ""}</span>
+              </label>
+            </div>
+          </div>
+          <button className="btn btn-primary" type="submit" disabled={busyId === editingRow.id}>
+            {busyId === editingRow.id ? "儲存中…" : "儲存修改"}
+          </button>
+        </form>
+    ) : null;
 
   return (
     <div className="list-page">
@@ -943,506 +1211,272 @@ export function ClaimsBrowser({
                 </button>
               </div>
             )}
-            <div className="sheet-scroll" role="region" aria-label="單據表格" tabIndex={0}>
-              <table className="sheet">
-                <thead>
-                  <tr>
-                    {tableColumns.map((column) => {
-                      if (column.interactive === false) {
+            {narrow ? (
+              <ClaimCards
+                tab={tab}
+                rows={displayedRows}
+                natures={natures}
+                editingId={editingId}
+                busyId={busyId}
+                today={today}
+                highlightVoucher={highlightVoucher}
+                highlightedRowRef={highlightedRowRef}
+                columnSort={columnSort}
+                onSort={setColumnSort}
+                onClearColumns={clearColumnControls}
+                onPreview={setPreview}
+                onPaidAt={(id, value) => void patchPaidAt(id, value)}
+                onEdit={(row) => {
+                  if (editingId === row.id) {
+                    setEditingId(null);
+                    setDraft(null);
+                    return;
+                  }
+                  setEditingId(row.id);
+                  setDraft(draftFromRow(tab, row));
+                }}
+                onDelete={(id) => void onDelete(id)}
+                editForm={editForm}
+              />
+            ) : (
+              <div className="sheet-scroll" role="region" aria-label="單據表格" tabIndex={0}>
+                <table className="sheet">
+                  <thead>
+                    <tr>
+                      {tableColumns.map((column) => {
+                        if (column.interactive === false) {
+                          return (
+                            <th key={column.id} scope="col" className={column.className}>
+                              {column.label}
+                            </th>
+                          );
+                        }
+                        const active = columnSort?.column === column.id;
+                        const direction = active ? columnSort?.direction : null;
+                        const filter = columnFilters[column.id];
+                        const filterMode = column.filterControl === "select" ? "equals" : "contains";
                         return (
-                          <th key={column.id} scope="col" className={column.className}>
-                            {column.label}
+                          <th
+                            key={column.id}
+                            scope="col"
+                            className={`sheet-col-head${column.className ? ` ${column.className}` : ""}`}
+                          >
+                            <button
+                              type="button"
+                              className={`sheet-sort-btn${active ? " is-active" : ""}`}
+                              aria-label={`依${column.label}排序`}
+                              aria-pressed={active ? true : undefined}
+                              onClick={() => setColumnSort(nextSortState(columnSort, column.id))}
+                            >
+                              <span>{column.label}</span>
+                              <span className="sheet-sort-indicator" aria-hidden="true">
+                                {direction === "asc" ? "↑" : direction === "desc" ? "↓" : "↕"}
+                              </span>
+                            </button>
+                            {column.filterControl === "select" ? (
+                              <select
+                                className="sheet-col-filter"
+                                aria-label={`篩選${column.label}`}
+                                value={filter?.value ?? ""}
+                                onChange={(event) =>
+                                  setColumnFilter(column.id, filterMode, event.target.value)
+                                }
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <option value="">全部</option>
+                                {selectOptionsForColumn(column).map((option) => (
+                                  <option key={option} value={option}>
+                                    {selectOptionLabel(column.id, option)}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                className="sheet-col-filter"
+                                type="search"
+                                enterKeyHint="search"
+                                placeholder="包含…"
+                                aria-label={`篩選${column.label}`}
+                                value={filter?.value ?? ""}
+                                onChange={(event) =>
+                                  setColumnFilter(column.id, filterMode, event.target.value)
+                                }
+                                onClick={(event) => event.stopPropagation()}
+                              />
+                            )}
                           </th>
                         );
-                      }
-                      const active = columnSort?.column === column.id;
-                      const direction = active ? columnSort?.direction : null;
-                      const filter = columnFilters[column.id];
-                      const filterMode = column.filterControl === "select" ? "equals" : "contains";
-                      return (
-                        <th
-                          key={column.id}
-                          scope="col"
-                          className={`sheet-col-head${column.className ? ` ${column.className}` : ""}`}
-                        >
-                          <button
-                            type="button"
-                            className={`sheet-sort-btn${active ? " is-active" : ""}`}
-                            aria-label={`依${column.label}排序`}
-                            aria-pressed={active ? true : undefined}
-                            onClick={() => setColumnSort(nextSortState(columnSort, column.id))}
-                          >
-                            <span>{column.label}</span>
-                            <span className="sheet-sort-indicator" aria-hidden="true">
-                              {direction === "asc" ? "↑" : direction === "desc" ? "↓" : "↕"}
-                            </span>
-                          </button>
-                          {column.filterControl === "select" ? (
-                            <select
-                              className="sheet-col-filter"
-                              aria-label={`篩選${column.label}`}
-                              value={filter?.value ?? ""}
-                              onChange={(event) =>
-                                setColumnFilter(column.id, filterMode, event.target.value)
-                              }
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              <option value="">全部</option>
-                              {selectOptionsForColumn(column).map((option) => (
-                                <option key={option} value={option}>
-                                  {selectOptionLabel(column.id, option)}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              className="sheet-col-filter"
-                              type="search"
-                              enterKeyHint="search"
-                              placeholder="包含…"
-                              aria-label={`篩選${column.label}`}
-                              value={filter?.value ?? ""}
-                              onChange={(event) =>
-                                setColumnFilter(column.id, filterMode, event.target.value)
-                              }
-                              onClick={(event) => event.stopPropagation()}
-                            />
-                          )}
-                        </th>
-                      );
-                    })}
-                  </tr>
-                </thead>
-                <tbody>
-                  {displayedRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={tableColumns.length}>
-                        <div className="empty-state" style={{ padding: "1.2rem 0.5rem" }}>
-                          <p className="empty-title">沒有符合欄位篩選的單據</p>
-                          <button className="btn btn-secondary" type="button" onClick={clearColumnControls}>
-                            清除欄位排序／篩選
-                          </button>
-                        </div>
-                      </td>
+                      })}
                     </tr>
-                  ) : null}
-                  {displayedRows.map((row, index) => {
-                    const editing = editingId === row.id;
-                    const paid = statusFromPaidAt(row.paid_at);
-                    const bossRow = isBossTab(tab) ? (row as BossClaim) : null;
-                    const isHighlighted =
-                      highlightVoucher != null && bossRow?.voucher_no === highlightVoucher;
-                    const sheetHref =
-                      bossRow?.sheet_row != null
-                        ? bossSheetRowUrl(
-                            bossRow.sheet_row,
-                            sheetGidForLedgerKind(bossRow.ledger_kind),
-                          )
-                        : null;
-                    return (
-                      <tr
-                        key={row.id}
-                        ref={isHighlighted ? highlightedRowRef : undefined}
-                        data-voucher-no={bossRow?.voucher_no ?? undefined}
-                        className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""} ${isHighlighted ? "sheet-highlight" : ""}`.trim()}
-                      >
-                        <td>{personLabel(tab, row)}</td>
-                        {isBossTab(tab) ? (
-                          <td>
-                            <div className="voucher-cell">
-                              <span>{bossRow?.voucher_label ?? bossRow?.voucher_no ?? "—"}</span>
-                              {sheetHref ? (
-                                <a
-                                  className="file-link"
-                                  href={sheetHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={`Google Sheet 第 ${bossRow?.sheet_row} 列`}
-                                >
-                                  Sheet
-                                </a>
-                              ) : null}
-                            </div>
-                          </td>
-                        ) : null}
-                        <td>{row.document_date || "—"}</td>
-                        <td>{row.invoice_number || "—"}</td>
-                        <td className="num">{formatAmount(row.amount, row.currency)}</td>
-                        <td>{natureLabel(row.nature, natures, row.company_id)}</td>
-                        <td className="sheet-clip">
-                          <div>{row.vendor_name || "—"}</div>
-                          {row.description ? <div className="sheet-sub">{row.description}</div> : null}
-                        </td>
-                        <td>{row.company_name || "—"}</td>
-                        {tab === "employee" ? (
-                          <td>{(row as EmployeeClaim).claim_day || "—"}</td>
-                        ) : null}
-                        {isBossTab(tab) ? (
-                          <td>
-                            {(row as BossClaim).counter_account_code}{" "}
-                            {(row as BossClaim).counter_account_name}
-                          </td>
-                        ) : null}
-                        {tab === "cheque" ? (
-                          <>
-                            <td>{(row as Cheque).cheque_number || "—"}</td>
-                            <td>{(row as Cheque).cheque_date || "—"}</td>
-                          </>
-                        ) : null}
-                        <td>
-                          {row.file_path ? (
-                            <button
-                              type="button"
-                              className="file-link"
-                              onClick={() =>
-                                setPreview({
-                                  file_path: row.file_path!,
-                                  file_name: row.file_name,
-                                  mime_type: row.mime_type,
-                                })
-                              }
-                            >
-                              {row.file_name || "查看"}
-                            </button>
-                          ) : (
-                            "—"
-                          )}
-                          {isBossTab(tab)
-                            ? ((row as BossClaim).extra_files ?? []).map((extra, i) => (
-                                <button
-                                  key={extra.id}
-                                  type="button"
-                                  className="file-link file-extra"
-                                  title={extra.file_name || extra.file_path}
-                                  onClick={() =>
-                                    setPreview({
-                                      file_path: extra.file_path,
-                                      file_name: extra.file_name,
-                                      mime_type: extra.mime_type,
-                                    })
-                                  }
-                                >
-                                  +{i + 1}
-                                </button>
-                              ))
-                            : null}
-                        </td>
-                        <td>{row.has_warranty ? "有保養" : "—"}</td>
-                        <td className={paid === "paid" ? "claimed-date" : "unclaimed-date"}>
-                          <div className="reimburse-cell">
-                            <span className={`status-badge ${paid === "paid" ? "is-claimed" : "is-open"}`}>
-                              {paid === "paid" ? "已付" : "未付"}
-                            </span>
-                            <input
-                              aria-label={`已付日期 ${row.invoice_number || row.id}`}
-                              type="date"
-                              value={row.paid_at || ""}
-                              disabled={busyId === row.id}
-                              onChange={(event) => void patchPaidAt(row.id, event.target.value || null)}
-                            />
-                            <PaidShortcuts
-                              busy={busyId === row.id}
-                              onToday={() => void patchPaidAt(row.id, today)}
-                              onClear={() => void patchPaidAt(row.id, null)}
-                            />
-                          </div>
-                        </td>
-                        <td>
-                          <div className="sheet-actions">
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => {
-                                if (editingId === row.id) {
-                                  setEditingId(null);
-                                  setDraft(null);
-                                  return;
-                                }
-                                setEditingId(row.id);
-                                setDraft(draftFromRow(tab, row));
-                              }}
-                            >
-                              {editing ? "取消" : "修改"}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger"
-                              onClick={() => void onDelete(row.id)}
-                            >
-                              刪除
+                  </thead>
+                  <tbody>
+                    {displayedRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={tableColumns.length}>
+                          <div className="empty-state" style={{ padding: "1.2rem 0.5rem" }}>
+                            <p className="empty-title">沒有符合欄位篩選的單據</p>
+                            <button className="btn btn-secondary" type="button" onClick={clearColumnControls}>
+                              清除欄位排序／篩選
                             </button>
                           </div>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {editingRow && draft ? (
-              <form ref={editFormRef} className="edit-form" onSubmit={onSaveEdit}>
-                <p className="field-note">正在修改 #{editingRow.id}</p>
-                <div className="form-grid">
-                  {tab === "employee" ? (
-                    <>
-                      <div className="field">
-                        <label htmlFor={`edit-employee-${editingRow.id}`}>員工姓名</label>
-                        <input
-                          id={`edit-employee-${editingRow.id}`}
-                          value={draft.employee_name || ""}
-                          onChange={(e) => setDraft({ ...draft, employee_name: e.target.value })}
-                          required
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-claim-day-${editingRow.id}`}>報銷日</label>
-                        <input
-                          id={`edit-claim-day-${editingRow.id}`}
-                          type="date"
-                          value={draft.claim_day || ""}
-                          onChange={(e) => setDraft({ ...draft, claim_day: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                  {isBossTab(tab) ? (
-                    <>
-                      <div className="field">
-                        <label htmlFor={`edit-kind-${editingRow.id}`}>分類</label>
-                        <select
-                          id={`edit-kind-${editingRow.id}`}
-                          value={draft.ledger_kind ?? TAB_LEDGER_KIND[tab] ?? "reimbursement"}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              ledger_kind: e.target.value as BossLedgerKind,
-                              counter_account_code: "",
-                            })
-                          }
+                    ) : null}
+                    {displayedRows.map((row, index) => {
+                      const editing = editingId === row.id;
+                      const paid = statusFromPaidAt(row.paid_at);
+                      const bossRow = isBossTab(tab) ? (row as BossClaim) : null;
+                      const isHighlighted =
+                        highlightVoucher != null && bossRow?.voucher_no === highlightVoucher;
+                      const sheetHref =
+                        bossRow?.sheet_row != null
+                          ? bossSheetRowUrl(
+                              bossRow.sheet_row,
+                              sheetGidForLedgerKind(bossRow.ledger_kind),
+                            )
+                          : null;
+                      return (
+                        <tr
+                          key={row.id}
+                          ref={isHighlighted ? (highlightedRowRef as RefObject<HTMLTableRowElement>) : undefined}
+                          data-voucher-no={bossRow?.voucher_no ?? undefined}
+                          className={`${index % 2 === 1 ? "sheet-alt" : ""} ${editing ? "sheet-editing" : ""} ${isHighlighted ? "sheet-highlight" : ""}`.trim()}
                         >
-                          {(Object.keys(LEDGER_KIND_LABELS) as BossLedgerKind[]).map((kind) => (
-                            <option key={kind} value={kind}>
-                              {LEDGER_KIND_LABELS[kind]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-boss-${editingRow.id}`}>
-                          {draft.ledger_kind === "debit_card" ? "名稱" : "董事姓名"}
-                        </label>
-                        <input
-                          id={`edit-boss-${editingRow.id}`}
-                          value={draft.boss_name || ""}
-                          onChange={(e) => setDraft({ ...draft, boss_name: e.target.value })}
-                          required
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-voucher-${editingRow.id}`}>憑證號</label>
-                        <input
-                          id={`edit-voucher-${editingRow.id}`}
-                          value={(editingRow as BossClaim).voucher_label ?? (editingRow as BossClaim).voucher_no ?? ""}
-                          readOnly
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-counter-${editingRow.id}`}>
-                          {draft.ledger_kind === "director_ca" ? "董事帳戶" : "付款帳戶"}
-                        </label>
-                        <select
-                          id={`edit-counter-${editingRow.id}`}
-                          value={draft.counter_account_code || ""}
-                          onChange={(e) => setDraft({ ...draft, counter_account_code: e.target.value })}
-                        >
-                          {(() => {
-                            const accounts = accountsFor(natures, draft.company_id);
-                            const list =
-                              draft.ledger_kind === "director_ca" ? accounts.director : accounts.bank;
-                            const current = draft.counter_account_code || "";
-                            const old = editingRow as BossClaim;
-                            const options =
-                              current && !findCounterAccount(list, current)
-                                ? [
-                                    {
-                                      code: current,
-                                      name: current === old.counter_account_code ? old.counter_account_name || "" : "",
-                                    },
-                                    ...list,
-                                  ]
-                                : list;
-                            return [{ code: "", name: "預設" }, ...options];
-                          })().map((account) => (
-                            <option key={account.code || "default"} value={account.code}>
-                              {account.code ? `${account.code} ${account.name}` : account.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </>
-                  ) : null}
-                  {tab === "cheque" ? (
-                    <>
-                      <div className="field">
-                        <label htmlFor={`edit-writer-${editingRow.id}`}>開票人</label>
-                        <input
-                          id={`edit-writer-${editingRow.id}`}
-                          value={draft.writer_name || ""}
-                          onChange={(e) => setDraft({ ...draft, writer_name: e.target.value })}
-                          required
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-bank-${editingRow.id}`}>銀行帳戶</label>
-                        <select
-                          id={`edit-bank-${editingRow.id}`}
-                          value={draft.bank_account_code || ""}
-                          onChange={(e) =>
-                            setDraft({ ...draft, bank_account_code: e.target.value })
-                          }
-                        >
-                          {(() => {
-                            const list = accountsFor(natures, draft.company_id).bank;
-                            const current = draft.bank_account_code || "";
-                            return current && !findCounterAccount(list, current)
-                              ? [{ code: current, name: "（舊）" }, ...list]
-                              : list;
-                          })().map((account) => (
-                            <option key={account.code} value={account.code}>
-                              {account.code} {account.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-cheque-no-${editingRow.id}`}>支票號碼</label>
-                        <input
-                          id={`edit-cheque-no-${editingRow.id}`}
-                          value={draft.cheque_number || ""}
-                          onChange={(e) => setDraft({ ...draft, cheque_number: e.target.value })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`edit-cheque-date-${editingRow.id}`}>支票日期</label>
-                        <input
-                          id={`edit-cheque-date-${editingRow.id}`}
-                          type="date"
-                          value={draft.cheque_date || ""}
-                          onChange={(e) => setDraft({ ...draft, cheque_date: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                  <div className="field">
-                    <label htmlFor={`edit-company-${editingRow.id}`}>公司</label>
-                    <select
-                      id={`edit-company-${editingRow.id}`}
-                      value={draft.company_id}
-                      onChange={(e) => setDraft({ ...draft, company_id: e.target.value })}
-                    >
-                      {companies.map((company) => (
-                        <option key={company.id} value={company.id}>
-                          {company.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-amount-${editingRow.id}`}>金額</label>
-                    <input
-                      id={`edit-amount-${editingRow.id}`}
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      value={draft.amount}
-                      onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
-                      required
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-currency-${editingRow.id}`}>貨幣</label>
-                    <input
-                      id={`edit-currency-${editingRow.id}`}
-                      value={draft.currency}
-                      onChange={(e) =>
-                        setDraft({ ...draft, currency: e.target.value.toUpperCase() })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-doc-${editingRow.id}`}>發票日期</label>
-                    <input
-                      id={`edit-doc-${editingRow.id}`}
-                      type="date"
-                      value={draft.document_date}
-                      onChange={(e) => setDraft({ ...draft, document_date: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-nature-${editingRow.id}`}>性質</label>
-                    <NatureSelect
-                      id={`edit-nature-${editingRow.id}`}
-                      value={draft.nature}
-                      natures={natures}
-                      companyId={draft.company_id}
-                      onChange={(value) => setDraft({ ...draft, nature: value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-paid-${editingRow.id}`}>已付日期</label>
-                    <input
-                      id={`edit-paid-${editingRow.id}`}
-                      type="date"
-                      value={draft.paid_at}
-                      onChange={(e) => setDraft({ ...draft, paid_at: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-invoice-${editingRow.id}`}>發票號碼</label>
-                    <input
-                      id={`edit-invoice-${editingRow.id}`}
-                      value={draft.invoice_number}
-                      onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`edit-vendor-${editingRow.id}`}>商戶</label>
-                    <input
-                      id={`edit-vendor-${editingRow.id}`}
-                      value={draft.vendor_name}
-                      onChange={(e) => setDraft({ ...draft, vendor_name: e.target.value })}
-                    />
-                  </div>
-                  <div className="field" style={{ gridColumn: "1 / -1" }}>
-                    <label htmlFor={`edit-desc-${editingRow.id}`}>說明</label>
-                    <textarea
-                      id={`edit-desc-${editingRow.id}`}
-                      rows={2}
-                      value={draft.description}
-                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                    />
-                  </div>
-                  <div className="field" style={{ gridColumn: "1 / -1" }}>
-                    <label
-                      htmlFor={`edit-warranty-${editingRow.id}`}
-                      style={{ display: "flex", gap: "0.55rem", alignItems: "center", cursor: "pointer" }}
-                    >
-                      <input
-                        id={`edit-warranty-${editingRow.id}`}
-                        type="checkbox"
-                        checked={Boolean(draft.has_warranty)}
-                        disabled={!editingRow.file_path}
-                        onChange={(e) => setDraft({ ...draft, has_warranty: e.target.checked })}
-                      />
-                      <span>有保養{!editingRow.file_path ? "（需有上傳檔案）" : ""}</span>
-                    </label>
-                  </div>
-                </div>
-                <button className="btn btn-primary" type="submit" disabled={busyId === editingRow.id}>
-                  {busyId === editingRow.id ? "儲存中…" : "儲存修改"}
-                </button>
-              </form>
-            ) : null}
+                          <td>{personLabel(tab, row)}</td>
+                          {isBossTab(tab) ? (
+                            <td>
+                              <div className="voucher-cell">
+                                <span>{bossRow?.voucher_label ?? bossRow?.voucher_no ?? "—"}</span>
+                                {sheetHref ? (
+                                  <a
+                                    className="file-link"
+                                    href={sheetHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={`Google Sheet 第 ${bossRow?.sheet_row} 列`}
+                                  >
+                                    Sheet
+                                  </a>
+                                ) : null}
+                              </div>
+                            </td>
+                          ) : null}
+                          <td>{row.document_date || "—"}</td>
+                          <td>{row.invoice_number || "—"}</td>
+                          <td className="num">{formatAmount(row.amount, row.currency)}</td>
+                          <td>{natureLabel(row.nature, natures, row.company_id)}</td>
+                          <td className="sheet-clip">
+                            <div>{row.vendor_name || "—"}</div>
+                            {row.description ? <div className="sheet-sub">{row.description}</div> : null}
+                          </td>
+                          <td>{row.company_name || "—"}</td>
+                          {tab === "employee" ? (
+                            <td>{(row as EmployeeClaim).claim_day || "—"}</td>
+                          ) : null}
+                          {isBossTab(tab) ? (
+                            <td>
+                              {(row as BossClaim).counter_account_code}{" "}
+                              {(row as BossClaim).counter_account_name}
+                            </td>
+                          ) : null}
+                          {tab === "cheque" ? (
+                            <>
+                              <td>{(row as Cheque).cheque_number || "—"}</td>
+                              <td>{(row as Cheque).cheque_date || "—"}</td>
+                            </>
+                          ) : null}
+                          <td>
+                            {row.file_path ? (
+                              <button
+                                type="button"
+                                className="file-link"
+                                onClick={() =>
+                                  setPreview({
+                                    file_path: row.file_path!,
+                                    file_name: row.file_name,
+                                    mime_type: row.mime_type,
+                                  })
+                                }
+                              >
+                                {row.file_name || "查看"}
+                              </button>
+                            ) : (
+                              "—"
+                            )}
+                            {isBossTab(tab)
+                              ? ((row as BossClaim).extra_files ?? []).map((extra, i) => (
+                                  <button
+                                    key={extra.id}
+                                    type="button"
+                                    className="file-link file-extra"
+                                    title={extra.file_name || extra.file_path}
+                                    onClick={() =>
+                                      setPreview({
+                                        file_path: extra.file_path,
+                                        file_name: extra.file_name,
+                                        mime_type: extra.mime_type,
+                                      })
+                                    }
+                                  >
+                                    +{i + 1}
+                                  </button>
+                                ))
+                              : null}
+                          </td>
+                          <td>{row.has_warranty ? "有保養" : "—"}</td>
+                          <td className={paid === "paid" ? "claimed-date" : "unclaimed-date"}>
+                            <div className="reimburse-cell">
+                              <span className={`status-badge ${paid === "paid" ? "is-claimed" : "is-open"}`}>
+                                {paid === "paid" ? "已付" : "未付"}
+                              </span>
+                              <input
+                                aria-label={`已付日期 ${row.invoice_number || row.id}`}
+                                type="date"
+                                value={row.paid_at || ""}
+                                disabled={busyId === row.id}
+                                onChange={(event) => void patchPaidAt(row.id, event.target.value || null)}
+                              />
+                              <PaidShortcuts
+                                busy={busyId === row.id}
+                                onToday={() => void patchPaidAt(row.id, today)}
+                                onClear={() => void patchPaidAt(row.id, null)}
+                              />
+                            </div>
+                          </td>
+                          <td>
+                            <div className="sheet-actions">
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => {
+                                  if (editingId === row.id) {
+                                    setEditingId(null);
+                                    setDraft(null);
+                                    return;
+                                  }
+                                  setEditingId(row.id);
+                                  setDraft(draftFromRow(tab, row));
+                                }}
+                              >
+                                {editing ? "取消" : "修改"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger"
+                                onClick={() => void onDelete(row.id)}
+                              >
+                                刪除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {narrow ? null : editForm}
           </div>
         )}
       </section>
@@ -1488,6 +1522,217 @@ function PaidShortcuts({
       <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClear}>
         清除
       </button>
+    </div>
+  );
+}
+const MOBILE_QUERY = "(max-width: 720px)";
+
+/** True on phone-width screens. Starts false so the server render and first paint match. */
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia(MOBILE_QUERY);
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
+
+const CARD_SORTS: { value: string; label: string; sort: SortState | null }[] = [
+  { value: "", label: "預設次序", sort: null },
+  { value: "document_date:desc", label: "日期（新→舊）", sort: { column: "document_date", direction: "desc" } },
+  { value: "document_date:asc", label: "日期（舊→新）", sort: { column: "document_date", direction: "asc" } },
+  { value: "amount:desc", label: "金額（大→細）", sort: { column: "amount", direction: "desc" } },
+  { value: "amount:asc", label: "金額（細→大）", sort: { column: "amount", direction: "asc" } },
+  { value: "voucher_no:desc", label: "憑證號（大→細）", sort: { column: "voucher_no", direction: "desc" } },
+];
+
+/** Phone layout: one card per row with the same data and actions as the table. */
+function ClaimCards({
+  tab,
+  rows,
+  natures,
+  editingId,
+  busyId,
+  today,
+  highlightVoucher,
+  highlightedRowRef,
+  columnSort,
+  onSort,
+  onClearColumns,
+  onPreview,
+  onPaidAt,
+  onEdit,
+  onDelete,
+  editForm,
+}: {
+  tab: DocumentsTab;
+  rows: ClaimRow[];
+  natures: NatureChoice[];
+  editingId: number | null;
+  busyId: number | null;
+  today: string;
+  highlightVoucher: number | null | undefined;
+  highlightedRowRef: RefObject<HTMLElement | null>;
+  columnSort: SortState | null;
+  onSort: (sort: SortState | null) => void;
+  onClearColumns: () => void;
+  onPreview: (doc: PreviewDoc) => void;
+  onPaidAt: (id: number, value: string | null) => void;
+  onEdit: (row: ClaimRow) => void;
+  onDelete: (id: number) => void;
+  /** The edit form, shown under the card being edited. */
+  editForm: ReactNode;
+}) {
+  const sortValue = columnSort ? `${columnSort.column}:${columnSort.direction}` : "";
+  const sortKnown = CARD_SORTS.some((option) => option.value === sortValue);
+  return (
+    <div className="claim-cards">
+      <label className="claim-cards-sort">
+        <span>排序</span>
+        <select
+          value={sortKnown ? sortValue : ""}
+          onChange={(event) =>
+            onSort(CARD_SORTS.find((option) => option.value === event.target.value)?.sort ?? null)
+          }
+        >
+          {CARD_SORTS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {rows.length === 0 ? (
+        <div className="empty-state" style={{ padding: "1.2rem 0.5rem" }}>
+          <p className="empty-title">沒有符合欄位篩選的單據</p>
+          <button className="btn btn-secondary" type="button" onClick={onClearColumns}>
+            清除欄位排序／篩選
+          </button>
+        </div>
+      ) : null}
+      {rows.map((row) => {
+        const bossRow = isBossTab(tab) ? (row as BossClaim) : null;
+        const paid = statusFromPaidAt(row.paid_at);
+        const editing = editingId === row.id;
+        const isHighlighted = highlightVoucher != null && bossRow?.voucher_no === highlightVoucher;
+        const reference =
+          bossRow?.voucher_label ??
+          (bossRow?.voucher_no != null ? String(bossRow.voucher_no) : null) ??
+          (tab === "cheque" ? (row as Cheque).cheque_number : null) ??
+          row.invoice_number;
+        const nature = natureLabel(row.nature, natures, row.company_id);
+        const files: { key: string; label: string; doc: PreviewDoc }[] = [
+          ...(row.file_path
+            ? [
+                {
+                  key: "main",
+                  label: "查看檔案",
+                  doc: { file_path: row.file_path, file_name: row.file_name, mime_type: row.mime_type },
+                },
+              ]
+            : []),
+          ...(bossRow?.extra_files ?? []).map((extra, i) => ({
+            key: `extra-${extra.id}`,
+            label: `附件 +${i + 1}`,
+            doc: { file_path: extra.file_path, file_name: extra.file_name, mime_type: extra.mime_type },
+          })),
+        ];
+        return (
+          <Fragment key={row.id}>
+            <article
+              ref={isHighlighted ? (highlightedRowRef as RefObject<HTMLElement>) : undefined}
+              className={`claim-card${editing ? " is-editing" : ""}${isHighlighted ? " is-highlight" : ""}`}
+            >
+              <div className="claim-card-top">
+                <span className="claim-card-ref">{reference || `#${row.id}`}</span>
+                <span className="claim-card-amount">{formatAmount(row.amount, row.currency)}</span>
+              </div>
+              <div className="claim-card-vendor">{row.vendor_name || "—"}</div>
+              {row.description ? <div className="claim-card-desc">{row.description}</div> : null}
+              <dl className="claim-card-meta">
+                <div>
+                  <dt>日期</dt>
+                  <dd>{row.document_date || "—"}</dd>
+                </div>
+                <div>
+                  <dt>{tab === "employee" ? "員工" : tab === "cheque" ? "開票人" : "姓名"}</dt>
+                  <dd>{personLabel(tab, row)}</dd>
+                </div>
+                {nature && nature !== "—" ? (
+                  <div>
+                    <dt>性質</dt>
+                    <dd>{nature}</dd>
+                  </div>
+                ) : null}
+                {bossRow?.counter_account_code ? (
+                  <div>
+                    <dt>帳戶</dt>
+                    <dd>
+                      {bossRow.counter_account_code} {bossRow.counter_account_name}
+                    </dd>
+                  </div>
+                ) : null}
+                {tab === "employee" && (row as EmployeeClaim).claim_day ? (
+                  <div>
+                    <dt>報銷日</dt>
+                    <dd>{(row as EmployeeClaim).claim_day}</dd>
+                  </div>
+                ) : null}
+                {tab === "cheque" && (row as Cheque).cheque_date ? (
+                  <div>
+                    <dt>支票日期</dt>
+                    <dd>{(row as Cheque).cheque_date}</dd>
+                  </div>
+                ) : null}
+                {row.has_warranty ? (
+                  <div>
+                    <dt>保養</dt>
+                    <dd>有保養</dd>
+                  </div>
+                ) : null}
+              </dl>
+              {files.length > 0 ? (
+                <div className="claim-card-files">
+                  {files.map((file) => (
+                    <button key={file.key} type="button" className="file-link" onClick={() => onPreview(file.doc)}>
+                      {file.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="claim-card-paid">
+                <span className={`status-badge ${paid === "paid" ? "is-claimed" : "is-open"}`}>
+                  {paid === "paid" ? "已付" : "未付"}
+                </span>
+                <input
+                  aria-label={`已付日期 ${reference || row.id}`}
+                  type="date"
+                  value={row.paid_at || ""}
+                  disabled={busyId === row.id}
+                  onChange={(event) => onPaidAt(row.id, event.target.value || null)}
+                />
+                <PaidShortcuts
+                  busy={busyId === row.id}
+                  onToday={() => onPaidAt(row.id, today)}
+                  onClear={() => onPaidAt(row.id, null)}
+                />
+              </div>
+              <div className="claim-card-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => onEdit(row)}>
+                  {editing ? "取消" : "修改"}
+                </button>
+                <button type="button" className="btn btn-danger" onClick={() => onDelete(row.id)}>
+                  刪除
+                </button>
+              </div>
+            </article>
+            {editing ? editForm : null}
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
