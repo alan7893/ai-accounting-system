@@ -30,6 +30,7 @@ const schema = z.object({
   description: z.string().trim().optional().nullable(),
   extraction_status: z.enum(["manual", "extracted", "unavailable"]).optional(),
   ledger_kind: z.enum(["reimbursement", "director_ca", "debit_card"]).optional(),
+  ca_side: z.enum(["cr", "dr"]).optional(),
 });
 
 export async function GET(request: Request) {
@@ -113,6 +114,7 @@ export async function POST(request: Request) {
     description: form.get("description"),
     extraction_status: form.get("extraction_status") || "manual",
     ledger_kind: form.get("ledger_kind") || "reimbursement",
+    ca_side: form.get("ca_side") || undefined,
   });
   if (!parsed.success) {
     return jsonError(parsed.error.issues[0]?.message || "資料無效。");

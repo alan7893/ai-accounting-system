@@ -2323,3 +2323,29 @@ table.data td {
   color: var(--danger);
   font-size: 0.82rem;
 }
+
+/* Director C/A: Dr (company paid the director) vs Cr (director paid for the company). */
+.ca-side-tag {
+  display: inline-block;
+  margin-right: 0.35rem;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.5;
+  vertical-align: 1px;
+}
+
+.ca-side-tag.is-dr {
+  background: #fde8e8;
+  color: #a12a2a;
+}
+
+.ca-side-tag.is-cr {
+  background: #e3f1ea;
+  color: #1f6a45;
+}
+
+.hero-note.ca-balance {
+  margin-top: 0.3rem;
+}
