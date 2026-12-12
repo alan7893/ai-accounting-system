@@ -104,7 +104,7 @@ export type PaidStatus = "unpaid" | "paid";
 export type ClaimKind = "employee" | "boss" | "cheque";
 
 /** Documents-page tab; director_ca is a filtered view of boss_claims. */
-export type DocumentsTab = ClaimKind | "director_ca";
+export type DocumentsTab = ClaimKind | "director_ca" | "bank";
 
 /** debit_card = paid straight from the company bank account (no director advance). */
 export type BossLedgerKind = "reimbursement" | "director_ca" | "debit_card";

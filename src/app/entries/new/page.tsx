@@ -4,7 +4,9 @@ export const dynamic = "force-dynamic";
 
 const ENTRY_LINKS = [
   { href: "/employee-claims/new", title: "員工 claim", desc: "員工報銷，含報銷日（相片拍攝日）" },
-  { href: "/boss-claims/new", title: "老闆 claim", desc: "老闆墊支，董事往來帳戶" },
+  { href: "/boss-claims/new", title: "老闆 claim", desc: "公司付現金畀董事" },
+  { href: "/director-ca/new", title: "Director C/A", desc: "董事代付，抵銷董事往來" },
+  { href: "/bank-expenses/new", title: "銀行支出", desc: "銀行直接付：薪金、董事袍金、銀行收費" },
   { href: "/cheques/new", title: "支票", desc: "支票付款單據，號碼與日期可稍後補填" },
 ] as const;
 
@@ -14,7 +16,7 @@ export default function LegacyNewEntryPage() {
       <section className="panel rise card-pad">
         <h1 className="page-title">新增單據</h1>
         <p className="page-lead" style={{ marginBottom: "1.25rem" }}>
-          請選擇要建立嘅單據類型。舊版「銀行支付／董事墊支」表單已改為以下三個入口。
+          請選擇要建立嘅單據類型。
         </p>
         <div style={{ display: "grid", gap: "0.85rem" }}>
           {ENTRY_LINKS.map((item) => (

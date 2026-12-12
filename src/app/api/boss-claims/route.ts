@@ -13,6 +13,7 @@ import {
   readUploadedFile,
 } from "@/lib/document-api";
 import { enqueueLedgerBackup } from "@/lib/google-backup";
+import { DEFAULT_BOSS_NAME } from "@/lib/payment";
 import type { BossLedgerKind } from "@/lib/types";
 
 const schema = z.object({
@@ -129,8 +130,9 @@ export async function POST(request: Request) {
   if (uploaded.error) return jsonError(uploaded.error, uploaded.error.includes("找不到") ? 404 : 400);
 
   const ledger_kind = parsed.data.ledger_kind || "reimbursement";
-  // 扣賬卡 has no person behind it; the bank statement is the record.
-  const boss_name = parsed.data.boss_name?.trim() || (ledger_kind === "debit_card" ? "扣賬卡" : "");
+  // 銀行支出 has no person behind it; the bank statement is the record.
+  const boss_name =
+    parsed.data.boss_name?.trim() || (ledger_kind === "debit_card" ? "銀行" : DEFAULT_BOSS_NAME);
   if (!boss_name) return jsonError("請輸入老闆姓名。");
   const counter_account_code = parsed.data.counter_account_code || null;
   const hasFile = Boolean(uploaded.fileMeta?.relativePath);

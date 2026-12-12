@@ -7,7 +7,7 @@ import type { DocumentsTab } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 function parseTab(value: string | undefined): DocumentsTab {
-  if (value === "boss" || value === "cheque" || value === "employee" || value === "director_ca") {
+  if (value === "boss" || value === "cheque" || value === "employee" || value === "director_ca" || value === "bank") {
     return value;
   }
   return "boss";
@@ -42,6 +42,7 @@ export default async function HomePage({
         initialEmployeeClaims={listEmployeeClaims()}
         initialBossClaims={listBossClaims({ ledgerKind: "reimbursement" })}
         initialDirectorClaims={listBossClaims({ ledgerKind: "director_ca" })}
+        initialBankClaims={listBossClaims({ ledgerKind: "debit_card" })}
         initialCheques={listCheques()}
         natures={natures}
         initialTab={tab}

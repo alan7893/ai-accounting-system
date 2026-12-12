@@ -266,7 +266,7 @@ export function bookBankLine(lineId: number, input: { nature: string; vendor_nam
   const own = listNatures(statement.company_id).find((n) => n.label === nature);
   if (!own) throw new Error("請揀此公司的科目。");
   const claim = createBossClaim({
-    boss_name: "扣賬卡",
+    boss_name: "銀行",
     company_id: statement.company_id,
     amount: Math.round(-line.amount * 100) / 100,
     currency: "HKD",

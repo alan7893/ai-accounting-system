@@ -77,7 +77,7 @@ export function LooseFiles({ company, initialFiles }: Props) {
                   >
                     連結
                   </button>
-                  <Link className="btn btn-secondary" href={`/boss-claims/new?fileId=${file.id}`}>
+                  <Link className="btn btn-secondary" href={`/director-ca/new?fileId=${file.id}`}>
                     新增
                   </Link>
                 </div>

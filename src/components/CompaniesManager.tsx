@@ -172,7 +172,7 @@ export function CompaniesManager({ initialCompanies, natures = [] }: Props) {
           </div>
           {editingId ? (
             <div className="field">
-              <label htmlFor="debit">扣賬卡銀行</label>
+              <label htmlFor="debit">預設銀行</label>
               <select id="debit" value={debitCode} onChange={(e) => setDebitCode(e.target.value)}>
                 <option value="">—</option>
                 {companyCounterAccounts(natures, editingId).bank.map((account) => (

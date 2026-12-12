@@ -16,6 +16,9 @@ export const DIRECTOR_COUNTER_ACCOUNTS: readonly CounterAccount[] = [
   { code: "3001-0002", name: "Director C/A - T" },
 ];
 
+/** Default person on 老闆 claim and Director C/A rows, for every company. */
+export const DEFAULT_BOSS_NAME = "Alan Li";
+
 /** Default counter for new boss reimbursement / Director C/A entries. */
 export const DEFAULT_BOSS_COUNTER_ACCOUNT: CounterAccount =
   DIRECTOR_COUNTER_ACCOUNTS.find((account) => account.code === "3001-0001") ??

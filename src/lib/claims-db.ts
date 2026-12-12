@@ -455,10 +455,8 @@ export function listBossClaims(filters: DocumentFilters = {}): BossClaim[] {
   const { where, params } = buildWhere("e", filters, ["boss_name", "counter_account_name"], {
     includeVoucherNo: true,
   });
-  if (filters.ledgerKind === "reimbursement") {
-    // The 老闆 tab lists both 董事墊支 and 扣賬卡 rows.
-    where.push(`e.ledger_kind IN ('reimbursement', 'debit_card')`);
-  } else if (filters.ledgerKind) {
+  // One tab per kind: 老闆 claim (company pays the director), Director C/A, 銀行支出.
+  if (filters.ledgerKind) {
     where.push(`e.ledger_kind = @ledgerKind`);
     params.ledgerKind = filters.ledgerKind;
   }
@@ -558,8 +556,9 @@ export function counterAccountsForCompany(
 }
 
 /**
- * Counter account for a boss-ledger row: a bank account for 扣賬卡 (debit_card),
- * otherwise a Director C/A. Unknown codes are kept as typed, with no name.
+ * Counter account for a boss-ledger row: a bank account for 銀行支出 (debit_card) and for
+ * 老闆 claim (reimbursement: the company pays the director out of the bank), a Director C/A
+ * for director_ca. Unknown codes are kept as typed, with no name.
  */
 function resolveBossAccount(
   kind: BossLedgerKind,
@@ -585,6 +584,13 @@ function resolveBossAccount(
       counter_account_code: code?.trim() || null,
       counter_account_name: null,
     };
+  }
+  if (kind === "reimbursement") {
+    const bank =
+      findCounterAccount(accounts.bank, code) ??
+      (code?.trim() ? undefined : defaultDebitAccount(accounts, getCompany(companyId ?? 0)?.debit_account_code));
+    if (bank) return { counter_account_code: bank.code, counter_account_name: bank.name };
+    // An older row paid through a Director C/A code keeps it.
   }
   if (!code?.trim()) {
     const def = defaultDirectorAccount(accounts);
