@@ -1,4 +1,5 @@
 export type NatureChoice = {
+  company_id?: number | null;
   account_code?: string | null;
   label: string;
 };
@@ -90,6 +91,16 @@ function canonicalNature(value: string, allowed: Array<string | NatureChoice>): 
   const byCode = choices.find((choice) => choice.account_code && looseKey(choice.account_code) === key);
   if (byCode) return byCode.label;
   return null;
+}
+
+/** The natures one company can use. A company with no list gets an empty list. */
+export function naturesForCompany<T extends string | NatureChoice>(
+  natures: T[],
+  companyId: number | string | null | undefined,
+): T[] {
+  const id = companyId == null || companyId === "" ? null : Number(companyId);
+  if (id == null || Number.isNaN(id)) return [];
+  return natures.filter((item) => typeof item !== "string" && item.company_id === id);
 }
 
 function asChoice(item: string | NatureChoice): NatureChoice {

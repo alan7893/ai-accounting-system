@@ -2,11 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { formatHongKongTimestamp } from "@/lib/claim-day";
-import { getEntryDriveFileId, setEntryDriveFileId } from "@/lib/db";
+import {
+  getBossClaimDriveFileId,
+  getChequeDriveFileId,
+  getEmployeeClaimDriveFileId,
+  setBossClaimDriveFileId,
+  setChequeDriveFileId,
+  setEmployeeClaimDriveFileId,
+} from "@/lib/claims-db";
+import { getCompany, getEntryDriveFileId, setEntryDriveFileId } from "@/lib/db";
 import { GOOGLE_BACKUP_SCOPES, redactGoogleSecrets } from "@/lib/google-oauth";
 import { PAYMENT_SOURCE_LABELS } from "@/lib/payment";
 import { resolveUploadPath } from "@/lib/storage";
-import type { Entry } from "@/lib/types";
+import type { BossClaim, Cheque, Company, EmployeeClaim, Entry } from "@/lib/types";
+import { normalizeVoucherPrefix } from "@/lib/voucher";
 
 /**
  * Optional Drive upload + Sheets row backup.
@@ -48,6 +57,7 @@ export const SHEET_HEADERS = [
   "說明",
   "相片連結",
   "更新時間",
+  "憑證號",
 ] as const;
 
 export type SheetHeader = (typeof SHEET_HEADERS)[number];
@@ -141,12 +151,48 @@ type SyncDeps = {
   config?: BackupConfig;
   drive?: DrivePort;
   sheets?: SheetsPort;
-  readLocalFile?: (entry: Entry) => LocalAttachment | null;
+  readLocalFile?: (record: {
+    file_path: string | null;
+    file_name: string | null;
+    mime_type: string | null;
+  }) => LocalAttachment | null;
   recallDriveFileId?: (entryId: number) => string | null;
   rememberDriveFileId?: (entryId: number, fileId: string) => void;
   now?: Date;
   log?: (message: string) => void;
+  /** Company lookup for the per-company sheet; defaults to the DB unless config is injected. */
+  lookupCompany?: (companyId: number) => Company | undefined;
 };
+
+export type CompanyBackupTarget =
+  | { ok: true; spreadsheetId: string; folderId: string }
+  | { ok: false; reason: string };
+
+/**
+ * Each company writes to its own Google Sheet (companies.sheet_id) and Drive folder.
+ * A company with a voucher prefix but no sheet is skipped, so its rows never land in
+ * another company's sheet. The legacy company (no prefix, no sheet) keeps the env sheet.
+ */
+export function companyBackupTarget(
+  config: { spreadsheetId: string; folderId: string },
+  company: Pick<Company, "name" | "voucher_prefix" | "sheet_id" | "drive_folder_id"> | undefined,
+): CompanyBackupTarget {
+  const sheet = company?.sheet_id?.trim();
+  const folder = company?.drive_folder_id?.trim();
+  if (sheet) return { ok: true, spreadsheetId: sheet, folderId: folder || config.folderId };
+  if (company && normalizeVoucherPrefix(company.voucher_prefix)) {
+    return { ok: false, reason: `Google backup skipped: ${company.name} has no Google Sheet set.` };
+  }
+  return { ok: true, spreadsheetId: config.spreadsheetId, folderId: folder || config.folderId };
+}
+
+function safeGetCompany(companyId: number): Company | undefined {
+  try {
+    return getCompany(companyId);
+  } catch {
+    return undefined;
+  }
+}
 
 export function describeGoogleBackupConfig(env: EnvLike): BackupConfig {
   const resources = {
@@ -168,29 +214,7 @@ export function entryToSheetCells(
   entry: Entry,
   input: { photoLink?: string | null; updatedAt: string },
 ): Record<SheetHeader, string> {
-  const payment =
-    entry.payment_source === "bank" || entry.payment_source === "director"
-      ? PAYMENT_SOURCE_LABELS[entry.payment_source]
-      : "";
-  return {
-    單據ID: String(entry.id),
-    發票日期: cellText(entry.document_date),
-    發票號碼: cellText(entry.invoice_number),
-    金額: Number.isFinite(entry.amount) ? String(entry.amount) : "",
-    貨幣: cellText(entry.currency),
-    性質: cellText(entry.nature),
-    商戶: cellText(entry.vendor_name),
-    公司: cellText(entry.company_name),
-    報銷日: cellText(entry.claim_day),
-    已報銷日期: cellText(entry.reimbursement_date),
-    支付: payment,
-    支付帳戶: [cellText(entry.counter_account_code), cellText(entry.counter_account_name)]
-      .filter(Boolean)
-      .join(" "),
-    說明: cellText(entry.description),
-    相片連結: cellText(input.photoLink),
-    更新時間: input.updatedAt,
-  };
+  return ledgerToSheetCells({ kind: "entry", record: entry }, input);
 }
 
 export function valuesForHeaders(
@@ -210,57 +234,191 @@ export function valuesForHeaders(
   };
 }
 
-const backupTails = new Map<number, Promise<void>>();
+export type LedgerBackupKind = "entry" | "employee" | "boss" | "cheque";
+
+export type LedgerBackupItem =
+  | { kind: "entry"; record: Entry }
+  | { kind: "employee"; record: EmployeeClaim }
+  | { kind: "boss"; record: BossClaim }
+  | { kind: "cheque"; record: Cheque };
+
+const backupTails = new Map<string, Promise<void>>();
+
+function backupQueueKey(item: LedgerBackupItem): string {
+  return `${item.kind}:${item.record.id}`;
+}
+
+/** Sheet / Drive identity. Migrated rows keep the legacy entry id so existing sheet rows update. */
+export function ledgerSheetId(item: LedgerBackupItem): string {
+  const legacy =
+    item.kind === "entry"
+      ? null
+      : "legacy_entry_id" in item.record
+        ? item.record.legacy_entry_id
+        : null;
+  if (legacy != null) return String(legacy);
+  if (item.kind === "entry") return String(item.record.id);
+  if (item.kind === "employee") return `員工#${item.record.id}`;
+  if (item.kind === "boss") return `老闆#${item.record.id}`;
+  return `支票#${item.record.id}`;
+}
+
+function paymentLabel(item: LedgerBackupItem): string {
+  if (item.kind === "entry") {
+    return item.record.payment_source === "bank" || item.record.payment_source === "director"
+      ? PAYMENT_SOURCE_LABELS[item.record.payment_source]
+      : "";
+  }
+  if (item.kind === "employee") return "員工 claim";
+  if (item.kind === "boss") {
+    if (item.record.ledger_kind === "debit_card") return "銀行支出";
+    if (item.record.ledger_kind === "director_ca") return "Director C/A";
+    return "老闆 claim";
+  }
+  return "支票";
+}
+
+function paymentAccount(item: LedgerBackupItem): string {
+  if (item.kind === "entry") {
+    return [cellText(item.record.counter_account_code), cellText(item.record.counter_account_name)]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (item.kind === "boss") {
+    return [cellText(item.record.counter_account_code), cellText(item.record.counter_account_name)]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (item.kind === "cheque") {
+    const chequeBits = [
+      cellText(item.record.cheque_number) ? `支票 ${item.record.cheque_number}` : "",
+      cellText(item.record.bank_account_code),
+      cellText(item.record.bank_account_name),
+    ];
+    return chequeBits.filter(Boolean).join(" ");
+  }
+  return "";
+}
+
+function claimDayOf(item: LedgerBackupItem): string {
+  if (item.kind === "entry" || item.kind === "employee") {
+    return cellText(item.record.claim_day);
+  }
+  return "";
+}
+
+function paidAtOf(item: LedgerBackupItem): string {
+  if (item.kind === "entry") return cellText(item.record.reimbursement_date);
+  return cellText(item.record.paid_at);
+}
+
+export function ledgerToSheetCells(
+  item: LedgerBackupItem,
+  input: { photoLink?: string | null; updatedAt: string },
+): Record<SheetHeader, string> {
+  const record = item.record;
+  return {
+    單據ID: ledgerSheetId(item),
+    發票日期: cellText(record.document_date),
+    發票號碼: cellText(record.invoice_number),
+    金額: Number.isFinite(record.amount) ? String(record.amount) : "",
+    貨幣: cellText(record.currency),
+    性質: cellText(record.nature),
+    商戶: cellText(record.vendor_name),
+    公司: cellText(record.company_name),
+    報銷日: claimDayOf(item),
+    已報銷日期: paidAtOf(item),
+    支付: paymentLabel(item),
+    支付帳戶: paymentAccount(item),
+    說明: cellText(record.description),
+    相片連結: cellText(input.photoLink),
+    更新時間: input.updatedAt,
+    憑證號:
+      item.kind === "boss"
+        ? (item.record.voucher_label ?? (item.record.voucher_no == null ? "" : String(item.record.voucher_no)))
+        : "",
+  };
+}
 
 /** Runs after the local save. Does not block the HTTP response, and keeps one entry's uploads in order. */
 export function enqueueEntryBackup(
   entry: Entry,
   run: (entry: Entry) => Promise<unknown> = (item) => syncEntryBackup(item),
 ): void {
-  const previous = backupTails.get(entry.id) ?? Promise.resolve();
+  enqueueLedgerBackup({ kind: "entry", record: entry }, (item) => {
+    if (item.kind !== "entry") return Promise.resolve();
+    return run(item.record);
+  });
+}
+
+export function enqueueLedgerBackup(
+  item: LedgerBackupItem,
+  run: (item: LedgerBackupItem) => Promise<unknown> = (payload) => syncLedgerBackup(payload),
+): void {
+  const key = backupQueueKey(item);
+  const previous = backupTails.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => run(entry))
+    .then(() => run(item))
     .then(
       () => undefined,
       () => undefined,
     );
-  backupTails.set(entry.id, next);
+  backupTails.set(key, next);
   void next.finally(() => {
-    if (backupTails.get(entry.id) === next) backupTails.delete(entry.id);
+    if (backupTails.get(key) === next) backupTails.delete(key);
   });
 }
 
 export async function syncEntryBackup(entry: Entry, deps: SyncDeps = {}): Promise<BackupSyncResult> {
+  return syncLedgerBackup({ kind: "entry", record: entry }, deps);
+}
+
+export async function syncLedgerBackup(
+  item: LedgerBackupItem,
+  deps: SyncDeps = {},
+): Promise<BackupSyncResult> {
   const log = deps.log ?? defaultLog;
-  const config = deps.config ?? describeGoogleBackupConfig(deps.env ?? process.env);
-  if (!config.configured) {
-    log(config.reason);
-    return { status: "skipped", reason: config.reason };
+  const baseConfig = deps.config ?? describeGoogleBackupConfig(deps.env ?? process.env);
+  if (!baseConfig.configured) {
+    log(baseConfig.reason);
+    return { status: "skipped", reason: baseConfig.reason };
   }
+  const lookup = deps.lookupCompany ?? (deps.config ? () => undefined : safeGetCompany);
+  const target = companyBackupTarget(baseConfig, lookup(item.record.company_id));
+  if (!target.ok) {
+    log(target.reason);
+    return { status: "skipped", reason: target.reason };
+  }
+  const config = {
+    ...baseConfig,
+    spreadsheetId: target.spreadsheetId,
+    folderId: target.folderId,
+    // GOOGLE_SHEETS_TAB names a tab in the default sheet only; company sheets use their first tab.
+    sheetTab: target.spreadsheetId === baseConfig.spreadsheetId ? baseConfig.sheetTab : null,
+  };
 
   try {
     const updatedAt = formatHongKongTimestamp(deps.now ?? new Date());
     let photoLink = "";
-    if (entry.file_path?.trim()) {
-      const file = (deps.readLocalFile ?? readStoredAttachment)(entry);
+    const record = item.record;
+    if (record.file_path?.trim()) {
+      const file = (deps.readLocalFile ?? readStoredAttachmentFromRecord)(record);
       if (!file) {
         throw new Error("local attachment is missing, so the sheet row was left unchanged.");
       }
       const drive = deps.drive ?? (await createDrivePort(config));
-      const uploaded = await uploadAttachment(
-        drive,
-        entry,
-        file,
-        deps.recallDriveFileId ?? getEntryDriveFileId,
+      const sheetId = ledgerSheetId(item);
+      const uploaded = await uploadLedgerAttachment(drive, sheetId, file, () =>
+        recallDriveFileId(item, deps),
       );
       photoLink = preferredDriveLink(uploaded);
-      (deps.rememberDriveFileId ?? setEntryDriveFileId)(entry.id, uploaded.id);
+      rememberDriveFileId(item, uploaded.id, deps);
     }
 
     const sheets = deps.sheets ?? (await createSheetsPort(config));
-    await upsertSheetRow(sheets, entry, photoLink, updatedAt);
-    const message = `Google backup synced entry ${entry.id}.`;
+    await upsertLedgerSheetRow(sheets, item, photoLink, updatedAt);
+    const message = `Google backup synced ${item.kind} ${item.record.id}.`;
     log(message);
     return { status: "synced", photoLink };
   } catch (error) {
@@ -268,6 +426,27 @@ export async function syncEntryBackup(entry: Entry, deps: SyncDeps = {}): Promis
     log(reason);
     return { status: "failed", reason };
   }
+}
+
+function recallDriveFileId(item: LedgerBackupItem, deps: SyncDeps): string | null {
+  if (deps.recallDriveFileId && item.kind === "entry") {
+    return deps.recallDriveFileId(item.record.id);
+  }
+  if (item.kind === "entry") return getEntryDriveFileId(item.record.id);
+  if (item.kind === "employee") return getEmployeeClaimDriveFileId(item.record.id);
+  if (item.kind === "boss") return getBossClaimDriveFileId(item.record.id);
+  return getChequeDriveFileId(item.record.id);
+}
+
+function rememberDriveFileId(item: LedgerBackupItem, fileId: string, deps: SyncDeps): void {
+  if (deps.rememberDriveFileId && item.kind === "entry") {
+    deps.rememberDriveFileId(item.record.id, fileId);
+    return;
+  }
+  if (item.kind === "entry") setEntryDriveFileId(item.record.id, fileId);
+  else if (item.kind === "employee") setEmployeeClaimDriveFileId(item.record.id, fileId);
+  else if (item.kind === "boss") setBossClaimDriveFileId(item.record.id, fileId);
+  else setChequeDriveFileId(item.record.id, fileId);
 }
 
 export function preferredDriveLink(file: DriveFileRef): string {
@@ -460,36 +639,42 @@ function safeErrorMessage(error: unknown): string {
   return redactGoogleSecrets(message).replace(/\s+/g, " ").slice(0, 300);
 }
 
-function readStoredAttachment(entry: Entry): LocalAttachment | null {
-  if (!entry.file_path?.trim()) return null;
-  const absolute = resolveUploadPath(entry.file_path);
+function readStoredAttachmentFromRecord(record: {
+  file_path: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+}): LocalAttachment | null {
+  if (!record.file_path?.trim()) return null;
+  const absolute = resolveUploadPath(record.file_path);
   if (!absolute) return null;
-  const fileName = path.basename(entry.file_name?.trim() || entry.file_path);
+  const fileName = path.basename(record.file_name?.trim() || record.file_path);
   if (!fileName || fileName === "." || fileName === "..") return null;
   return {
     fileName,
-    mimeType: entry.mime_type?.trim() || "application/octet-stream",
+    mimeType: record.mime_type?.trim() || "application/octet-stream",
     body: fs.readFileSync(/* turbopackIgnore: true */ absolute),
   };
 }
 
-async function uploadAttachment(
+async function uploadLedgerAttachment(
   drive: DrivePort,
-  entry: Entry,
+  sheetId: string,
   file: LocalAttachment,
-  recall: (entryId: number) => string | null,
+  recall: () => string | null,
 ): Promise<DriveFileRef> {
   const name = path.basename(file.fileName);
   if (!name || name === "." || name === "..") {
     throw new Error("attachment file name is empty.");
   }
+  const numericId = Number(sheetId);
+  const entryIdForDrive = Number.isInteger(numericId) ? numericId : hashLedgerKey(sheetId);
   const payload = {
     name,
     mimeType: file.mimeType || "application/octet-stream",
     body: file.body,
-    entryId: entry.id,
+    entryId: entryIdForDrive,
   };
-  const knownId = recall(entry.id)?.trim() || "";
+  const knownId = recall()?.trim() || "";
   if (knownId) {
     try {
       return await drive.update({ fileId: knownId, ...payload });
@@ -497,24 +682,36 @@ async function uploadAttachment(
       if (!isMissingDriveFile(error)) throw error;
     }
   }
-  const existing = await drive.findByEntryId(entry.id);
-  if (existing?.id) return drive.update({ fileId: existing.id, ...payload });
+  if (Number.isInteger(numericId)) {
+    const existing = await drive.findByEntryId(numericId);
+    if (existing?.id) return drive.update({ fileId: existing.id, ...payload });
+  }
   return drive.create(payload);
 }
 
-async function upsertSheetRow(
+/** Stable positive int for non-numeric sheet ids (Drive appProperties still use entryId). */
+function hashLedgerKey(key: string): number {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return (hash % 900_000_000) + 100_000_000;
+}
+
+async function upsertLedgerSheetRow(
   sheets: SheetsPort,
-  entry: Entry,
+  item: LedgerBackupItem,
   photoLink: string,
   updatedAt: string,
 ): Promise<void> {
   const grid = await sheets.load();
-  const cells = entryToSheetCells(entry, { photoLink, updatedAt });
+  const cells = ledgerToSheetCells(item, { photoLink, updatedAt });
   const idIndex = grid.headers.indexOf("單據ID");
+  const targetId = ledgerSheetId(item);
   const existingIndex =
     idIndex < 0
       ? -1
-      : grid.rows.findIndex((row) => (row[idIndex] ?? "").trim() === String(entry.id));
+      : grid.rows.findIndex((row) => (row[idIndex] ?? "").trim() === targetId);
   const aligned = valuesForHeaders(
     grid.headers,
     cells,
