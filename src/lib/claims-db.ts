@@ -23,6 +23,7 @@ import type {
   ReportRow,
   ReportSummary,
   ExtraFile,
+  CaSide,
 } from "@/lib/types";
 import {
   bossAttachmentStem,
@@ -42,7 +43,7 @@ const EMPLOYEE_COLUMNS = `
 const BOSS_COLUMNS = `
   e.id, e.boss_name, e.company_id, c.name AS company_name, e.amount, e.currency,
   e.document_date, e.invoice_number, e.vendor_name, e.description, e.nature,
-  e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.sheet_row, e.ledger_kind,
+  e.counter_account_code, e.counter_account_name, e.paid_at, e.voucher_no, e.sheet_row, e.ledger_kind, e.ca_side,
   c.voucher_prefix AS voucher_prefix,
   e.has_warranty,
   e.file_path, e.file_name, e.mime_type, e.extraction_status, e.drive_file_id, e.legacy_entry_id,
@@ -164,7 +165,12 @@ function presentBoss(row: BossClaim & { voucher_prefix?: string | null }): BossC
     voucher_label: formatVoucherNo(row.voucher_no, voucher_prefix),
     sheet_row: row.sheet_row == null ? null : Number(row.sheet_row),
     ledger_kind: normalizeBossLedgerKind(row.ledger_kind),
+    ca_side: normalizeCaSide(row.ca_side),
   };
+}
+
+export function normalizeCaSide(value?: string | null): CaSide {
+  return value === "dr" ? "dr" : "cr";
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
@@ -564,6 +570,7 @@ function resolveBossAccount(
   kind: BossLedgerKind,
   code: string | null | undefined,
   companyId: number | null | undefined,
+  side: CaSide = "cr",
 ): {
   counter_account_code: string | null;
   counter_account_name: string | null;
@@ -585,7 +592,8 @@ function resolveBossAccount(
       counter_account_name: null,
     };
   }
-  if (kind === "reimbursement") {
+  // Director C/A Dr: the company paid the director, so the other side is a bank account.
+  if (kind === "reimbursement" || (kind === "director_ca" && side === "dr")) {
     const bank =
       findCounterAccount(accounts.bank, code) ??
       (code?.trim() ? undefined : defaultDebitAccount(accounts, getCompany(companyId ?? 0)?.debit_account_code));
@@ -658,6 +666,7 @@ export function createBossClaim(
     voucher_no?: number | null;
     sheet_row?: number | null;
     ledger_kind?: BossLedgerKind | null;
+    ca_side?: CaSide | null;
     /** When true, skip auto voucher allocation (leave null). Used for rare legacy rows. */
     skip_voucher?: boolean;
   },
@@ -666,25 +675,26 @@ export function createBossClaim(
   if (!name) throw new Error("請輸入老闆姓名。");
   const fields = commonFields(input);
   const ledger_kind = normalizeBossLedgerKind(input.ledger_kind);
+  const ca_side = normalizeCaSide(input.ca_side);
   const account =
     input.counter_account_name != null && input.counter_account_code != null
       ? {
           counter_account_code: emptyToNull(input.counter_account_code),
           counter_account_name: emptyToNull(input.counter_account_name),
         }
-      : resolveBossAccount(ledger_kind, input.counter_account_code, fields.company_id);
+      : resolveBossAccount(ledger_kind, input.counter_account_code, fields.company_id, ca_side);
   const legacyNumbering = !companyHasVoucherPrefix(fields.company_id);
 
   const db = getDb();
   const insertSql = `INSERT INTO boss_claims (
          boss_name, company_id, amount, currency, document_date, invoice_number, vendor_name,
          description, nature, counter_account_code, counter_account_name, paid_at,
-         voucher_no, sheet_row, ledger_kind, has_warranty,
+         voucher_no, sheet_row, ledger_kind, ca_side, has_warranty,
          file_path, file_name, mime_type, extraction_status, drive_file_id, legacy_entry_id
        ) VALUES (
          @boss_name, @company_id, @amount, @currency, @document_date, @invoice_number, @vendor_name,
          @description, @nature, @counter_account_code, @counter_account_name, @paid_at,
-         @voucher_no, @sheet_row, @ledger_kind, @has_warranty,
+         @voucher_no, @sheet_row, @ledger_kind, @ca_side, @has_warranty,
          @file_path, @file_name, @mime_type, @extraction_status, @drive_file_id, @legacy_entry_id
        )`;
 
@@ -720,6 +730,7 @@ export function createBossClaim(
           voucher_no,
           sheet_row,
           ledger_kind,
+          ca_side,
         });
         return Number(result.lastInsertRowid);
       });
@@ -746,6 +757,7 @@ export function updateBossClaim(
     counter_account_code?: string | null;
     counter_account_name?: string | null;
     ledger_kind?: BossLedgerKind | null;
+    ca_side?: CaSide | null;
   },
 ): BossClaim | undefined {
   const existing = getBossClaim(id);
@@ -756,6 +768,7 @@ export function updateBossClaim(
   const ledger_kind = input.ledger_kind
     ? normalizeBossLedgerKind(input.ledger_kind)
     : existing.ledger_kind;
+  const ca_side = input.ca_side ? normalizeCaSide(input.ca_side) : existing.ca_side;
   let account = {
     counter_account_code: existing.counter_account_code,
     counter_account_name: existing.counter_account_name,
@@ -767,10 +780,14 @@ export function updateBossClaim(
         counter_account_name: nextText(input.counter_account_name, existing.counter_account_name),
       };
     } else {
-      account = resolveBossAccount(ledger_kind, input.counter_account_code, company_id);
+      account = resolveBossAccount(ledger_kind, input.counter_account_code, company_id, ca_side);
     }
-  } else if (ledger_kind !== existing.ledger_kind || company_id !== existing.company_id) {
-    account = resolveBossAccount(ledger_kind, null, company_id);
+  } else if (
+    ledger_kind !== existing.ledger_kind ||
+    company_id !== existing.company_id ||
+    ca_side !== existing.ca_side
+  ) {
+    account = resolveBossAccount(ledger_kind, null, company_id, ca_side);
   }
   const db = getDb();
   const save = db.transaction(() => {
@@ -796,12 +813,14 @@ export function updateBossClaim(
            paid_at = @paid_at,
            has_warranty = @has_warranty,
            ledger_kind = @ledger_kind,
+           ca_side = @ca_side,
            updated_at = datetime('now')
        WHERE id = @id`,
     ).run({
       id,
       boss_name,
       ledger_kind,
+      ca_side,
       company_id,
       amount: input.amount ?? existing.amount,
       currency: (input.currency ?? existing.currency).trim().toUpperCase(),
@@ -1398,6 +1417,7 @@ export function buildReport(input: { month: string; companyId?: number | null })
       voucher_no: item.voucher_no,
       voucher_label: item.voucher_label ?? null,
       ledger_kind: item.ledger_kind,
+      ca_side: item.ca_side,
     })),
     ...cheques.map((item) => ({
       kind: "cheque" as const,

@@ -108,6 +108,8 @@ export type DocumentsTab = ClaimKind | "director_ca" | "bank";
 
 /** debit_card = paid straight from the company bank account (no director advance). */
 export type BossLedgerKind = "reimbursement" | "director_ca" | "debit_card";
+/** Director C/A side: cr = director paid for the company; dr = company paid the director (e.g. a DBS transfer). */
+export type CaSide = "cr" | "dr";
 
 export type DocumentFilters = {
   companyId?: number;
@@ -163,6 +165,8 @@ export type BossClaim = DocumentBase & {
   /** Google Sheet row on the historical tab; null until mapped. Never invent. */
   sheet_row: number | null;
   ledger_kind: BossLedgerKind;
+  /** Only used on Director C/A rows. */
+  ca_side: CaSide;
   /** More files for the same voucher (e.g. a second page or a duplicate copy). */
   extra_files?: ExtraFile[];
 };
@@ -203,6 +207,7 @@ export type ReportRow = {
   voucher_no?: number | null;
   voucher_label?: string | null;
   ledger_kind?: BossLedgerKind | null;
+  ca_side?: CaSide | null;
 };
 
 export type ReportSummary = {

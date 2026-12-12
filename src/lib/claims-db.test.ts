@@ -16,6 +16,7 @@ import {
   migrateEntriesToClaims,
   setBossClaimSheetRow,
   setEmployeeClaimPaidAt,
+  updateBossClaim,
 } from "@/lib/claims-db";
 import { closeDb, createCompany, createEntry, getDb } from "@/lib/db";
 
@@ -267,6 +268,25 @@ describe("claims tables", () => {
     assert.equal(listBossClaims({ ledgerKind: "reimbursement" }).length, 1);
     assert.equal(listBossClaims({ ledgerKind: "director_ca" }).length, 1);
     assert.equal(listBossClaims().length, 2);
+  });
+
+  it("Director C/A rows default to Cr; a Dr row keeps a bank account", () => {
+    const company = createCompany({ name: "往來方向" });
+    const cr = createBossClaim({ boss_name: "董事", company_id: company.id, amount: 100, ledger_kind: "director_ca" });
+    assert.equal(cr.ca_side, "cr");
+    assert.equal(cr.counter_account_code, "3001-0001");
+    const dr = createBossClaim({
+      boss_name: "董事",
+      company_id: company.id,
+      amount: 40,
+      ledger_kind: "director_ca",
+      ca_side: "dr",
+    });
+    assert.equal(dr.ca_side, "dr");
+    assert.notEqual(dr.counter_account_code, "3001-0001");
+    const back = updateBossClaim(dr.id, { ca_side: "cr" });
+    assert.equal(back?.ca_side, "cr");
+    assert.equal(back?.counter_account_code, "3001-0001");
   });
 
   it("names boss attachments after voucher_no", () => {

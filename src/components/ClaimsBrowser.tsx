@@ -39,6 +39,7 @@ import type {
   Company,
   DocumentsTab,
   EmployeeClaim,
+  CaSide,
 } from "@/lib/types";
 
 type Props = {
@@ -73,6 +74,7 @@ type Draft = {
   boss_name?: string;
   counter_account_code?: string;
   ledger_kind?: BossLedgerKind;
+  ca_side?: CaSide;
   writer_name?: string;
   cheque_number?: string;
   cheque_date?: string;
@@ -144,6 +146,26 @@ function isBossTab(tab: DocumentsTab): boolean {
   return tab === "boss" || tab === "director_ca" || tab === "bank";
 }
 
+/** Director C/A row where the company paid the director (Dr); everything else counts as Cr. */
+function isCaDebit(row: unknown): boolean {
+  const b = row as Partial<BossClaim>;
+  return b?.ledger_kind === "director_ca" && b?.ca_side === "dr";
+}
+
+function CaSideTag({ row }: { row: unknown }) {
+  const b = row as Partial<BossClaim>;
+  if (b?.ledger_kind !== "director_ca") return null;
+  return b.ca_side === "dr" ? (
+    <span className="ca-side-tag is-dr" title="公司付給董事（Dr Director C/A／Cr 銀行）">Dr</span>
+  ) : (
+    <span className="ca-side-tag is-cr" title="董事代公司付款（Dr 費用／Cr Director C/A）">Cr</span>
+  );
+}
+
+function money(value: number) {
+  return value.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function formatAmount(amount: number, currency: string) {
   return `${currency} ${amount.toLocaleString("zh-HK", {
     minimumFractionDigits: 2,
@@ -189,6 +211,7 @@ function draftFromRow(tab: DocumentsTab, row: EmployeeClaim | BossClaim | Cheque
       boss_name: b.boss_name,
       counter_account_code: b.counter_account_code || "",
       ledger_kind: b.ledger_kind,
+      ca_side: b.ca_side,
     };
   }
   const c = row as Cheque;
@@ -380,6 +403,17 @@ export function ClaimsBrowser({
     () => displayedRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
     [displayedRows],
   );
+  const caTotals = useMemo(() => {
+    if (tab !== "director_ca") return null;
+    let cr = 0;
+    let dr = 0;
+    for (const row of displayedRows) {
+      const amount = Number(row.amount) || 0;
+      if (isCaDebit(row)) dr += amount;
+      else cr += amount;
+    }
+    return { cr, dr, balance: cr - dr };
+  }, [displayedRows, tab]);
   const paidCount = displayedRows.filter((row) => statusFromPaidAt(row.paid_at) === "paid").length;
   const unpaidCount = displayedRows.length - paidCount;
 
@@ -621,7 +655,9 @@ export function ClaimsBrowser({
         body.boss_name = draft.boss_name;
         const kind: BossLedgerKind = draft.ledger_kind ?? TAB_LEDGER_KIND[tab] ?? "reimbursement";
         body.ledger_kind = kind;
-        if (kind === "director_ca") {
+        const side: CaSide = kind === "director_ca" ? draft.ca_side ?? "cr" : "cr";
+        body.ca_side = side;
+        if (kind === "director_ca" && side === "cr") {
           body.counter_account_code =
             draft.counter_account_code || defaultDirectorAccount(accounts).code;
         } else {
@@ -724,6 +760,21 @@ export function ClaimsBrowser({
                     ))}
                   </select>
                 </div>
+                {draft.ledger_kind === "director_ca" ? (
+                  <div className="field">
+                    <label htmlFor={`edit-side-${editingRow.id}`}>Dr／Cr</label>
+                    <select
+                      id={`edit-side-${editingRow.id}`}
+                      value={draft.ca_side ?? "cr"}
+                      onChange={(e) =>
+                        setDraft({ ...draft, ca_side: e.target.value as CaSide, counter_account_code: "" })
+                      }
+                    >
+                      <option value="cr">Cr：董事代公司付款（有收據）</option>
+                      <option value="dr">Dr：公司付給董事（銀行轉賬）</option>
+                    </select>
+                  </div>
+                ) : null}
                 <div className="field">
                   <label htmlFor={`edit-boss-${editingRow.id}`}>
                     {draft.ledger_kind === "debit_card" ? "名稱" : "董事姓名"}
@@ -745,7 +796,7 @@ export function ClaimsBrowser({
                 </div>
                 <div className="field">
                   <label htmlFor={`edit-counter-${editingRow.id}`}>
-                    {draft.ledger_kind === "director_ca" ? "董事帳戶" : "付款帳戶"}
+                    {draft.ledger_kind === "director_ca" && draft.ca_side !== "dr" ? "董事帳戶" : "付款帳戶"}
                   </label>
                   <select
                     id={`edit-counter-${editingRow.id}`}
@@ -755,7 +806,9 @@ export function ClaimsBrowser({
                     {(() => {
                       const accounts = accountsFor(natures, draft.company_id);
                       const list =
-                        draft.ledger_kind === "director_ca" ? accounts.director : accounts.bank;
+                        draft.ledger_kind === "director_ca" && draft.ca_side !== "dr"
+                          ? accounts.director
+                          : accounts.bank;
                       const current = draft.counter_account_code || "";
                       const old = editingRow as BossClaim;
                       const options =
@@ -1173,10 +1226,27 @@ export function ClaimsBrowser({
           {TAB_LABELS[tab]} · 共 {displayedRows.length} 筆
           {displayedRows.length !== rows.length ? `（篩選自 ${rows.length}）` : ""}
         </p>
-        <p className="hero-total">
-          {total.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-        </p>
-        <p className="hero-note">目前列表金額合計 · 未換匯</p>
+        {caTotals ? (
+          <>
+            <p className="hero-total">
+              {caTotals.balance >= 0 ? "" : "−"}
+              {money(Math.abs(caTotals.balance))}
+            </p>
+            <p className="hero-note">
+              {caTotals.balance >= 0 ? "公司欠董事" : "董事欠公司"}（Cr − Dr）· 只計目前列表 · 未換匯
+            </p>
+            <p className="hero-note ca-balance">
+              Cr 董事代付 {money(caTotals.cr)} − Dr 公司付董事 {money(caTotals.dr)}
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="hero-total">
+              {total.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </p>
+            <p className="hero-note">目前列表金額合計 · 未換匯</p>
+          </>
+        )}
         <div className="hero-meta">
           <span className="hero-badge is-open">
             未付 <strong>{unpaidCount}</strong>
@@ -1364,7 +1434,10 @@ export function ClaimsBrowser({
                           ) : null}
                           <td>{row.document_date || "—"}</td>
                           <td>{row.invoice_number || "—"}</td>
-                          <td className="num">{formatAmount(row.amount, row.currency)}</td>
+                          <td className="num">
+                            <CaSideTag row={row} />
+                            {formatAmount(row.amount, row.currency)}
+                          </td>
                           <td>{natureLabel(row.nature, natures, row.company_id)}</td>
                           <td className="sheet-clip">
                             <div>{row.vendor_name || "—"}</div>
@@ -1649,7 +1722,10 @@ function ClaimCards({
             >
               <div className="claim-card-top">
                 <span className="claim-card-ref">{reference || `#${row.id}`}</span>
-                <span className="claim-card-amount">{formatAmount(row.amount, row.currency)}</span>
+                <span className="claim-card-amount">
+                  <CaSideTag row={row} />
+                  {formatAmount(row.amount, row.currency)}
+                </span>
               </div>
               <div className="claim-card-vendor">{row.vendor_name || "—"}</div>
               {row.description ? <div className="claim-card-desc">{row.description}</div> : null}

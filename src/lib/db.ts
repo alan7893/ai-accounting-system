@@ -260,6 +260,7 @@ function ensureClaimTables(db: Database.Database): void {
   ensureColumn(db, "boss_claims", "voucher_no", "voucher_no INTEGER");
   ensureColumn(db, "boss_claims", "ledger_kind", "ledger_kind TEXT NOT NULL DEFAULT 'reimbursement'");
   ensureColumn(db, "boss_claims", "sheet_row", "sheet_row INTEGER");
+  ensureColumn(db, "boss_claims", "ca_side", "ca_side TEXT NOT NULL DEFAULT 'cr'");
   ensureColumn(db, "employee_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "boss_claims", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "cheques", "has_warranty", "has_warranty INTEGER NOT NULL DEFAULT 0");
