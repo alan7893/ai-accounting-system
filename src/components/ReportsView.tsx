@@ -217,7 +217,9 @@ export function ReportsView({ companies, initialMonth, initialCompanyId }: Props
                     <tr key={`${row.kind}-${row.id}`}>
                       <td>
                         {row.kind === "boss" && row.ledger_kind === "director_ca"
-                          ? "Director C/A"
+                          ? row.ca_side === "dr"
+                            ? "Director C/A（Dr 公司付董事）"
+                            : "Director C/A"
                           : CLAIM_KIND_LABELS[row.kind]}
                       </td>
                       <td>{row.name}</td>
