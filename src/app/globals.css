@@ -1264,7 +1264,7 @@ table.sheet th {
 table.sheet th.sheet-col-head {
   vertical-align: top;
   white-space: normal;
-  min-width: 6.5rem;
+  min-width: 5.5rem;
   padding: 0.35rem 0.4rem 0.4rem;
 }
 
@@ -1322,6 +1322,15 @@ table.sheet th.sheet-col-head.num {
   line-height: 1.2;
   padding: 0.15rem 0.3rem;
   font-weight: 400;
+}
+
+/* Desktop: the filter box should not set the column width; the data does. */
+@media (min-width: 721px) {
+  .sheet-col-filter {
+    min-width: 0;
+    font-size: 0.78rem;
+    min-height: 1.75rem;
+  }
 }
 
 .sheet-col-filter:focus {
