@@ -46,6 +46,7 @@ type Props = {
   initialEmployeeClaims: EmployeeClaim[];
   initialBossClaims: BossClaim[];
   initialDirectorClaims: BossClaim[];
+  initialBankClaims: BossClaim[];
   initialCheques: Cheque[];
   natures: NatureChoice[];
   initialTab?: DocumentsTab;
@@ -95,10 +96,11 @@ const TAB_LABELS: Record<DocumentsTab, string> = {
   employee: "員工 claim",
   boss: "老闆 claim",
   director_ca: "Director C/A",
+  bank: "銀行支出",
   cheque: "支票",
 };
 
-const KIND_TABS: DocumentsTab[] = ["boss", "director_ca", "employee", "cheque"];
+const KIND_TABS: DocumentsTab[] = ["boss", "director_ca", "bank", "employee", "cheque"];
 
 function hongKongToday(now = new Date()): string {
   const { year, month, day } = hongKongCalendar(now);
@@ -109,6 +111,7 @@ const NEW_HREF: Record<DocumentsTab, string> = {
   employee: "/employee-claims/new",
   boss: "/boss-claims/new",
   director_ca: "/director-ca/new",
+  bank: "/bank-expenses/new",
   cheque: "/cheques/new",
 };
 
@@ -116,11 +119,29 @@ const API_PATH: Record<DocumentsTab, string> = {
   employee: "/api/employee-claims",
   boss: "/api/boss-claims",
   director_ca: "/api/boss-claims",
+  bank: "/api/boss-claims",
   cheque: "/api/cheques",
 };
 
+/** Which boss_claims ledger_kind each boss-ledger tab lists. */
+const TAB_LEDGER_KIND: Partial<Record<DocumentsTab, BossLedgerKind>> = {
+  boss: "reimbursement",
+  director_ca: "director_ca",
+  bank: "debit_card",
+};
+
+const LEDGER_KIND_LABELS: Record<BossLedgerKind, string> = {
+  reimbursement: "老闆 claim（公司付現金畀董事）",
+  director_ca: "Director C/A（抵銷董事往來）",
+  debit_card: "銀行支出（銀行直接付）",
+};
+
+function tabForLedgerKind(kind: BossLedgerKind): DocumentsTab {
+  return kind === "director_ca" ? "director_ca" : kind === "debit_card" ? "bank" : "boss";
+}
+
 function isBossTab(tab: DocumentsTab): boolean {
-  return tab === "boss" || tab === "director_ca";
+  return tab === "boss" || tab === "director_ca" || tab === "bank";
 }
 
 function formatAmount(amount: number, currency: string) {
@@ -279,6 +300,7 @@ export function ClaimsBrowser({
   initialEmployeeClaims,
   initialBossClaims,
   initialDirectorClaims,
+  initialBankClaims,
   initialCheques,
   natures,
   initialTab = "boss",
@@ -297,6 +319,7 @@ export function ClaimsBrowser({
   const [employeeClaims, setEmployeeClaims] = useState(initialEmployeeClaims);
   const [bossClaims, setBossClaims] = useState(initialBossClaims);
   const [directorClaims, setDirectorClaims] = useState(initialDirectorClaims);
+  const [bankClaims, setBankClaims] = useState(initialBankClaims);
   const [cheques, setCheques] = useState(initialCheques);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -307,13 +330,13 @@ export function ClaimsBrowser({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [columnSort, setColumnSort] = useState<SortState | null>(null);
   const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>(() => {
-    if (initialVoucher != null && (initialTab === "boss" || initialTab === "director_ca")) {
+    if (initialVoucher != null && isBossTab(initialTab)) {
       return { voucher_no: { mode: "equals", value: String(initialVoucher) } };
     }
     return {};
   });
   const [highlightVoucher, setHighlightVoucher] = useState<number | null>(
-    initialVoucher != null && (initialTab === "boss" || initialTab === "director_ca")
+    initialVoucher != null && isBossTab(initialTab)
       ? initialVoucher
       : null,
   );
@@ -330,9 +353,11 @@ export function ClaimsBrowser({
           ? bossClaims
           : tab === "director_ca"
             ? directorClaims
-            : cheques;
+            : tab === "bank"
+              ? bankClaims
+              : cheques;
     return list.filter((row) => !companyId || String(row.company_id) === companyId);
-  }, [tab, employeeClaims, bossClaims, directorClaims, cheques, companyId]);
+  }, [tab, employeeClaims, bossClaims, directorClaims, bankClaims, cheques, companyId]);
 
   const displayedRows = useMemo(() => {
     const filtered = applyColumnFilters(rows, columnFilters, (row, column) =>
@@ -367,6 +392,7 @@ export function ClaimsBrowser({
     initialEmployeeClaims.length +
     initialBossClaims.length +
     initialDirectorClaims.length +
+    initialBankClaims.length +
     initialCheques.length;
   const bookEmpty = initialTotal === 0;
 
@@ -396,6 +422,7 @@ export function ClaimsBrowser({
     if (kind === "employee") setEmployeeClaims(next as EmployeeClaim[]);
     else if (kind === "boss") setBossClaims(next as BossClaim[]);
     else if (kind === "director_ca") setDirectorClaims(next as BossClaim[]);
+    else if (kind === "bank") setBankClaims(next as BossClaim[]);
     else setCheques(next as Cheque[]);
   }
 
@@ -416,6 +443,7 @@ export function ClaimsBrowser({
     setEmployeeClaims(initialEmployeeClaims);
     setBossClaims(initialBossClaims);
     setDirectorClaims(initialDirectorClaims);
+    setBankClaims(initialBankClaims);
     setCheques(initialCheques);
     setError(null);
   }
@@ -466,8 +494,8 @@ export function ClaimsBrowser({
         params.set("sort", "paid_at");
         params.set("order", "asc");
       }
-      if (kind === "boss") params.set("ledgerKind", "reimbursement");
-      if (kind === "director_ca") params.set("ledgerKind", "director_ca");
+      const ledgerKind = TAB_LEDGER_KIND[kind];
+      if (ledgerKind) params.set("ledgerKind", ledgerKind);
       const res = await fetch(`${API_PATH[kind]}?${params.toString()}`);
       const data = (await res.json()) as {
         claims?: EmployeeClaim[] | BossClaim[] | Cheque[];
@@ -485,12 +513,19 @@ export function ClaimsBrowser({
     }
   }
 
+  function setterForBossTab(kind: DocumentsTab) {
+    return kind === "director_ca" ? setDirectorClaims : kind === "bank" ? setBankClaims : setBossClaims;
+  }
+
+  /** Replace the row in its tab, or move it when its kind (tab) changed. */
   function updateBossRow(id: number, claim: BossClaim) {
-    if (tab === "director_ca") {
-      setDirectorClaims((prev) => prev.map((row) => (row.id === id ? claim : row)));
-    } else {
-      setBossClaims((prev) => prev.map((row) => (row.id === id ? claim : row)));
+    const target = tabForLedgerKind(claim.ledger_kind);
+    if (target === tab) {
+      setterForBossTab(tab)((prev) => prev.map((row) => (row.id === id ? claim : row)));
+      return;
     }
+    setterForBossTab(tab)((prev) => prev.filter((row) => row.id !== id));
+    setterForBossTab(target)((prev) => [claim, ...prev.filter((row) => row.id !== id)]);
   }
 
   async function onDelete(id: number) {
@@ -507,6 +542,8 @@ export function ClaimsBrowser({
       setBossClaims((prev) => prev.filter((row) => row.id !== id));
     } else if (tab === "director_ca") {
       setDirectorClaims((prev) => prev.filter((row) => row.id !== id));
+    } else if (tab === "bank") {
+      setBankClaims((prev) => prev.filter((row) => row.id !== id));
     } else {
       setCheques((prev) => prev.filter((row) => row.id !== id));
     }
@@ -580,20 +617,19 @@ export function ClaimsBrowser({
       } else if (isBossTab(tab)) {
         const accounts = accountsFor(natures, draft.company_id);
         body.boss_name = draft.boss_name;
-        if (tab === "director_ca") {
-          body.counter_account_code = defaultDirectorAccount(accounts).code;
-        } else {
-          const debit = draft.ledger_kind === "debit_card";
-          const list = debit ? accounts.bank : accounts.director;
-          body.ledger_kind = debit ? "debit_card" : "reimbursement";
+        const kind: BossLedgerKind = draft.ledger_kind ?? TAB_LEDGER_KIND[tab] ?? "reimbursement";
+        body.ledger_kind = kind;
+        if (kind === "director_ca") {
           body.counter_account_code =
-            findCounterAccount(list, draft.counter_account_code)?.code ??
-            (debit
-              ? defaultDebitAccount(
-                  accounts,
-                  companies.find((company) => company.id === Number(draft.company_id))?.debit_account_code,
-                )?.code
-              : defaultDirectorAccount(accounts).code);
+            draft.counter_account_code || defaultDirectorAccount(accounts).code;
+        } else {
+          // 老闆 claim and 銀行支出 both leave the company's bank; an older code is kept as is.
+          body.counter_account_code =
+            draft.counter_account_code ||
+            defaultDebitAccount(
+              accounts,
+              companies.find((company) => company.id === Number(draft.company_id))?.debit_account_code,
+            )?.code;
         }
       } else {
         body.writer_name = draft.writer_name;
@@ -1071,7 +1107,7 @@ export function ClaimsBrowser({
                           ) : (
                             "—"
                           )}
-                          {tab === "boss" || tab === "director_ca"
+                          {isBossTab(tab)
                             ? ((row as BossClaim).extra_files ?? []).map((extra, i) => (
                                 <button
                                   key={extra.id}
@@ -1172,8 +1208,28 @@ export function ClaimsBrowser({
                   {isBossTab(tab) ? (
                     <>
                       <div className="field">
+                        <label htmlFor={`edit-kind-${editingRow.id}`}>分類</label>
+                        <select
+                          id={`edit-kind-${editingRow.id}`}
+                          value={draft.ledger_kind ?? TAB_LEDGER_KIND[tab] ?? "reimbursement"}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              ledger_kind: e.target.value as BossLedgerKind,
+                              counter_account_code: "",
+                            })
+                          }
+                        >
+                          {(Object.keys(LEDGER_KIND_LABELS) as BossLedgerKind[]).map((kind) => (
+                            <option key={kind} value={kind}>
+                              {LEDGER_KIND_LABELS[kind]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
                         <label htmlFor={`edit-boss-${editingRow.id}`}>
-                          {tab === "director_ca" ? "姓名" : "老闆姓名"}
+                          {draft.ledger_kind === "debit_card" ? "名稱" : "董事姓名"}
                         </label>
                         <input
                           id={`edit-boss-${editingRow.id}`}
@@ -1182,25 +1238,6 @@ export function ClaimsBrowser({
                           required
                         />
                       </div>
-                      {tab === "boss" ? (
-                        <div className="field">
-                          <label htmlFor={`edit-pay-${editingRow.id}`}>支付</label>
-                          <select
-                            id={`edit-pay-${editingRow.id}`}
-                            value={draft.ledger_kind === "debit_card" ? "debit_card" : "reimbursement"}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                ledger_kind: e.target.value === "debit_card" ? "debit_card" : "reimbursement",
-                                counter_account_code: "",
-                              })
-                            }
-                          >
-                            <option value="reimbursement">董事墊支</option>
-                            <option value="debit_card">扣賬卡</option>
-                          </select>
-                        </div>
-                      ) : null}
                       <div className="field">
                         <label htmlFor={`edit-voucher-${editingRow.id}`}>憑證號</label>
                         <input
@@ -1211,40 +1248,36 @@ export function ClaimsBrowser({
                       </div>
                       <div className="field">
                         <label htmlFor={`edit-counter-${editingRow.id}`}>
-                          {draft.ledger_kind === "debit_card" ? "銀行" : "董事帳戶"}
+                          {draft.ledger_kind === "director_ca" ? "董事帳戶" : "付款帳戶"}
                         </label>
-                        {tab === "director_ca" ? (
-                          <input
-                            id={`edit-counter-${editingRow.id}`}
-                            value={(() => {
-                              const def = defaultDirectorAccount(accountsFor(natures, draft.company_id));
-                              return `${def.code} ${def.name}`;
-                            })()}
-                            readOnly
-                          />
-                        ) : (
-                          <select
-                            id={`edit-counter-${editingRow.id}`}
-                            value={draft.counter_account_code || ""}
-                            onChange={(e) =>
-                              setDraft({ ...draft, counter_account_code: e.target.value })
-                            }
-                          >
-                            {(() => {
-                              const accounts = accountsFor(natures, draft.company_id);
-                              const list =
-                                draft.ledger_kind === "debit_card" ? accounts.bank : accounts.director;
-                              const current = draft.counter_account_code || "";
-                              return current && !findCounterAccount(list, current)
-                                ? [{ code: current, name: "（舊）" }, ...list]
+                        <select
+                          id={`edit-counter-${editingRow.id}`}
+                          value={draft.counter_account_code || ""}
+                          onChange={(e) => setDraft({ ...draft, counter_account_code: e.target.value })}
+                        >
+                          {(() => {
+                            const accounts = accountsFor(natures, draft.company_id);
+                            const list =
+                              draft.ledger_kind === "director_ca" ? accounts.director : accounts.bank;
+                            const current = draft.counter_account_code || "";
+                            const old = editingRow as BossClaim;
+                            const options =
+                              current && !findCounterAccount(list, current)
+                                ? [
+                                    {
+                                      code: current,
+                                      name: current === old.counter_account_code ? old.counter_account_name || "" : "",
+                                    },
+                                    ...list,
+                                  ]
                                 : list;
-                            })().map((account) => (
-                              <option key={account.code} value={account.code}>
-                                {account.code} {account.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
+                            return [{ code: "", name: "預設" }, ...options];
+                          })().map((account) => (
+                            <option key={account.code || "default"} value={account.code}>
+                              {account.code ? `${account.code} ${account.name}` : account.name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </>
                   ) : null}

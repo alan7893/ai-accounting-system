@@ -146,7 +146,7 @@ describe("per-company vouchers and accounts", () => {
     assert.equal(moved?.voucher_label, "BB-0002");
   });
 
-  it("books 扣賬卡 to the company's own bank and 董事墊支 to its own Director C/A", () => {
+  it("books 銀行支出 and 老闆 claim to the company's bank, Director C/A to its own Director C/A", () => {
     const warren = createCompany({ name: "Warren", voucher_prefix: "WCL" });
     createNature({ company_id: warren.id, account_code: "2000-0001", label: "DBS bank account" });
     createNature({ company_id: warren.id, account_code: "3000-0002", label: "Director C/A" });
@@ -163,16 +163,22 @@ describe("per-company vouchers and accounts", () => {
     assert.equal(debit.counter_account_name, "DBS bank account");
     assert.equal(debit.file_path, null);
 
-    const advance = boss(warren.id);
+    const paid = boss(warren.id);
+    assert.equal(paid.counter_account_code, "2000-0001");
+
+    const advance = boss(warren.id, { ledger_kind: "director_ca" });
     assert.equal(advance.counter_account_code, "3000-0002");
     assert.equal(advance.counter_account_name, "Director C/A");
 
-    // 老闆 tab shows both kinds.
-    const tab = listBossClaims({ ledgerKind: "reimbursement", companyId: warren.id });
-    assert.equal(tab.length, 2);
+    // Each kind has its own tab.
+    assert.equal(listBossClaims({ ledgerKind: "reimbursement", companyId: warren.id }).length, 1);
+    assert.equal(listBossClaims({ ledgerKind: "director_ca", companyId: warren.id }).length, 1);
+    assert.equal(listBossClaims({ ledgerKind: "debit_card", companyId: warren.id }).length, 1);
 
     const switched = updateBossClaim(advance.id, { ledger_kind: "debit_card" });
     assert.equal(switched?.counter_account_code, "2000-0001");
+    const back = updateBossClaim(advance.id, { ledger_kind: "director_ca" });
+    assert.equal(back?.counter_account_code, "3000-0002");
 
     const gc = createCompany({ name: "GCCDA", voucher_prefix: "GC" });
     createNature({ company_id: gc.id, account_code: "2000-0001", label: "BOC-Saving" });
@@ -187,7 +193,7 @@ describe("per-company vouchers and accounts", () => {
 
   it("keeps the built-in accounts for a company with no bank or director codes", () => {
     const econ = createCompany({ name: "Econ" });
-    const row = boss(econ.id);
+    const row = boss(econ.id, { ledger_kind: "director_ca" });
     assert.equal(row.counter_account_code, "3001-0001");
     const debit = createBossClaim({ boss_name: "扣賬卡", company_id: econ.id, amount: 1, ledger_kind: "debit_card" });
     assert.equal(debit.counter_account_code, "2000-0001");

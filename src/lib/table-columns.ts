@@ -46,7 +46,7 @@ export const DOCUMENT_TABLE_COLUMNS: TableColumnDef[] = [
     label: "憑證號",
     valueType: "number",
     filterControl: "text",
-    tabs: ["boss", "director_ca"],
+    tabs: ["boss", "director_ca", "bank"],
   },
   {
     id: "document_date",
@@ -97,7 +97,7 @@ export const DOCUMENT_TABLE_COLUMNS: TableColumnDef[] = [
     label: "支付帳戶",
     valueType: "text",
     filterControl: "select",
-    tabs: ["boss", "director_ca"],
+    tabs: ["boss", "director_ca", "bank"],
   },
   {
     id: "cheque_number",

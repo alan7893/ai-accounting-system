@@ -195,7 +195,8 @@ describe("claims tables", () => {
     assert.equal(first.voucher_no, 654);
     assert.equal(second.voucher_no, 655);
     assert.equal(first.ledger_kind, "reimbursement");
-    assert.equal(first.counter_account_code, "3001-0001");
+    // 老闆 claim = the company pays the director, so it leaves the bank.
+    assert.equal(first.counter_account_code, "2000-0001");
   });
 
   it("accepts an explicit historical voucher_no and continues after it", () => {
