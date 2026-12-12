@@ -222,60 +222,65 @@ export function NaturesManager({ initialNatures, companies }: Props) {
         {natures.length === 0 ? (
           <div className="banner">這間公司尚未加入性質。可逐項新增，或按「加入預設費用科目」。</div>
         ) : (
-          <div className="entry-list">
-            {natures.map((nature) => {
-              const draft = drafts[nature.id] ?? draftFrom(nature);
-              return (
-                <article key={nature.id} className="entry-card">
-                  <strong>{formatNature({ account_code: draft.account_code, label: draft.label })}</strong>
-                  <div className="nature-fields">
-                    <div className="field">
-                      <label htmlFor={`nature-code-${nature.id}`}>科目編號</label>
-                      <input
-                        id={`nature-code-${nature.id}`}
-                        value={draft.account_code}
-                        maxLength={32}
-                        autoComplete="off"
-                        autoCapitalize="off"
-                        onChange={(event) =>
-                          setDrafts((prev) => ({
-                            ...prev,
-                            [nature.id]: { ...draft, account_code: event.target.value },
-                          }))
-                        }
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor={`nature-${nature.id}`}>性質名稱</label>
-                      <input
-                        id={`nature-${nature.id}`}
-                        value={draft.label}
-                        maxLength={100}
-                        autoComplete="off"
-                        onChange={(event) =>
-                          setDrafts((prev) => ({
-                            ...prev,
-                            [nature.id]: { ...draft, label: event.target.value },
-                          }))
-                        }
-                      />
+          <>
+            <p className="field-note" style={{ marginBottom: "0.6rem" }}>
+              改完按「儲存」。更改名稱只會更新這間公司已使用此性質的單據；科目編號在這間公司內必須唯一；仍有單據使用的性質不能刪除。
+            </p>
+            <div className="nature-table" role="table" aria-label="現有性質">
+              <div className="nature-row nature-row-head" role="row">
+                <span role="columnheader">科目編號</span>
+                <span role="columnheader">性質名稱</span>
+                <span role="columnheader" className="nature-row-actions-head">操作</span>
+              </div>
+              {natures.map((nature) => {
+                const draft = drafts[nature.id] ?? draftFrom(nature);
+                const changed =
+                  draft.account_code !== (nature.account_code ?? "") || draft.label !== nature.label;
+                return (
+                  <div key={nature.id} className="nature-row" role="row">
+                    <input
+                      aria-label={`${formatNature({ account_code: nature.account_code, label: nature.label })} 科目編號`}
+                      value={draft.account_code}
+                      maxLength={32}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      onChange={(event) =>
+                        setDrafts((prev) => ({
+                          ...prev,
+                          [nature.id]: { ...draft, account_code: event.target.value },
+                        }))
+                      }
+                    />
+                    <input
+                      aria-label={`${formatNature({ account_code: nature.account_code, label: nature.label })} 性質名稱`}
+                      value={draft.label}
+                      maxLength={100}
+                      autoComplete="off"
+                      onChange={(event) =>
+                        setDrafts((prev) => ({
+                          ...prev,
+                          [nature.id]: { ...draft, label: event.target.value },
+                        }))
+                      }
+                    />
+                    <div className="nature-row-actions">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${changed ? "btn-primary" : "btn-secondary"}`}
+                        disabled={!changed}
+                        onClick={() => onSave(nature.id)}
+                      >
+                        儲存
+                      </button>
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => onDelete(nature)}>
+                        刪除
+                      </button>
                     </div>
                   </div>
-                  <div className="nature-actions">
-                    <button type="button" className="btn btn-secondary" onClick={() => onSave(nature.id)}>
-                      儲存
-                    </button>
-                    <button type="button" className="btn btn-danger" onClick={() => onDelete(nature)}>
-                      刪除
-                    </button>
-                  </div>
-                  <p className="field-note">
-                    更改名稱只會更新這間公司已使用此性質的單據。科目編號在這間公司內必須唯一。若仍有單據使用，刪除會被拒絕。
-                  </p>
-                </article>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
     </div>

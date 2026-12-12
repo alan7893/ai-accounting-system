@@ -924,6 +924,86 @@ table.sheet tr.sheet-highlight td {
   width: 100%;
 }
 
+/* 設定 → 現有性質: one compact row per nature. */
+.nature-table {
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  overflow: hidden;
+}
+
+.nature-row {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, 9rem) minmax(0, 1fr) auto;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid #e1e8e4;
+}
+
+.nature-row:last-child {
+  border-bottom: 0;
+}
+
+.nature-row:nth-child(odd):not(.nature-row-head) {
+  background: #f7f8f6;
+}
+
+.nature-row-head {
+  background: #e7f0eb;
+  color: var(--brand-deep);
+  font-weight: 700;
+  font-size: 0.75rem;
+  padding-top: 0.4rem;
+  padding-bottom: 0.4rem;
+}
+
+.nature-row-actions-head {
+  text-align: center;
+}
+
+.nature-row input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: #fff;
+  color: var(--ink);
+  padding: 0.3rem 0.45rem;
+  min-height: 2.1rem;
+  font-size: 0.9rem;
+}
+
+.nature-row-actions {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.btn.btn-sm {
+  min-height: 2.1rem;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.82rem;
+  border-radius: 0.45rem;
+}
+
+.btn.btn-sm:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (max-width: 520px) {
+  .nature-row {
+    grid-template-columns: 5.4rem minmax(0, 1fr) auto;
+    gap: 0.3rem;
+    padding: 0.3rem 0.35rem;
+  }
+  .nature-row input {
+    padding: 0.3rem 0.35rem;
+  }
+  .nature-row .btn.btn-sm {
+    padding: 0.25rem 0.45rem;
+  }
+}
+
 .entry-list {
   display: grid;
   gap: 0.85rem;
