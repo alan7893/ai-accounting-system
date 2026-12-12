@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import OpenAI from "openai";
 import { counterAccountsForCompany, createBossClaim, getBossClaim, getCheque } from "@/lib/claims-db";
 import { getCompany, getDb, listNatures } from "@/lib/db";
-import { isExtractionConfigured } from "@/lib/extract";
+import { aiClient, currentAiConfig } from "@/lib/extract";
 import { findCounterAccount } from "@/lib/payment";
 import { resolveUploadPath } from "@/lib/storage";
 
@@ -372,14 +372,15 @@ async function pdfText(absolutePath: string): Promise<string> {
 export async function readBankStatement(statementId: number): Promise<BankLine[]> {
   const statement = getBankStatement(statementId);
   if (!statement) throw new Error("找不到此月結單。");
-  if (!isExtractionConfigured()) throw new Error("自動辨識不可用。");
+  const ai = currentAiConfig();
+  if (!ai) throw new Error("自動辨識不可用。");
   const absolute = statement.file_path ? resolveUploadPath(statement.file_path) : null;
   if (!absolute) throw new Error("找不到月結單檔案。");
   const db = getDb();
   db.prepare(`UPDATE bank_statements SET status = 'reading', error = NULL WHERE id = ?`).run(statementId);
   try {
-    const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const model = ai.model;
+    const client = aiClient(ai);
     const prompt = buildStatementPrompt();
     let content: OpenAI.Chat.Completions.ChatCompletionContentPart[];
     if ((statement.mime_type || "").includes("pdf")) {

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import OpenAI from "openai";
-import { listCompanies, listNatures } from "@/lib/db";
+import { resolveAiConfig, type AiConfig } from "@/lib/ai-model";
+import { getAiModelChoice, listCompanies, listNatures } from "@/lib/db";
 import { formatNature, resolveExtractedNature, type NatureChoice } from "@/lib/nature";
 import type { ExtractionResult } from "@/lib/types";
 
@@ -15,8 +16,19 @@ type PromptCompany = {
   tax_id?: string | null;
 };
 
+/** The model picked in 設定, with its key from .env.local. */
+export function currentAiConfig(): AiConfig | null {
+  const resolved = resolveAiConfig(getAiModelChoice(), process.env);
+  return resolved.ok ? resolved.config : null;
+}
+
+/** An OpenAI-compatible client for the picked model (DeepSeek and Gemini both speak this API). */
+export function aiClient(config: AiConfig): OpenAI {
+  return new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+}
+
 export function isExtractionConfigured(): boolean {
-  return Boolean(process.env.OPENAI_API_KEY?.trim());
+  return currentAiConfig() !== null;
 }
 
 export function getExtractionStatus(): {
@@ -24,17 +36,11 @@ export function getExtractionStatus(): {
   model: string | null;
   reason?: string;
 } {
-  if (!isExtractionConfigured()) {
-    return {
-      available: false,
-      model: null,
-      reason: "未設定 OPENAI_API_KEY，自動辨識停用。可手動輸入後儲存。",
-    };
+  const resolved = resolveAiConfig(getAiModelChoice(), process.env);
+  if (!resolved.ok) {
+    return { available: false, model: null, reason: resolved.reason };
   }
-  return {
-    available: true,
-    model: process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini",
-  };
+  return { available: true, model: resolved.config.model };
 }
 
 export async function extractFromDocument(params: {
@@ -44,8 +50,9 @@ export async function extractFromDocument(params: {
   /** The company picked on the form, if any. Its own account codes are used. */
   companyId?: number | null;
 }): Promise<ExtractionResult> {
-  if (!isExtractionConfigured()) {
-    throw new Error("自動辨識不可用：未設定 OPENAI_API_KEY。");
+  const ai = currentAiConfig();
+  if (!ai) {
+    throw new Error(`自動辨識不可用：${getExtractionStatus().reason ?? "未設定 AI 模型。"}`);
   }
 
   const isPdf = params.mimeType === "application/pdf" || /\.pdf$/i.test(params.fileName);
@@ -73,8 +80,8 @@ export async function extractFromDocument(params: {
   const buffer = isPdf ? await pdfFirstPageJpeg(params.absolutePath) : fs.readFileSync(params.absolutePath);
   const imageMime = isPdf ? "image/jpeg" : params.mimeType;
   const base64 = buffer.toString("base64");
-  const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const model = ai.model;
+  const client = aiClient(ai);
   const prompt = buildExtractionPrompt({
     companies,
     natures,
