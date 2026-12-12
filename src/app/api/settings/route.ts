@@ -1,14 +1,24 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, requireApiAuth } from "@/lib/api";
-import { getAutoExtract, setSetting } from "@/lib/db";
+import { AI_MODELS, type AiModelId } from "@/lib/ai-model";
+import { getAiModelChoice, getAutoExtract, setSetting } from "@/lib/db";
 
-const schema = z.object({ auto_extract: z.boolean() });
+const schema = z
+  .object({
+    auto_extract: z.boolean().optional(),
+    ai_model: z.enum(AI_MODELS.map((m) => m.id) as [AiModelId, ...AiModelId[]]).optional(),
+  })
+  .refine((v) => v.auto_extract !== undefined || v.ai_model !== undefined);
+
+function current() {
+  return { auto_extract: getAutoExtract(), ai_model: getAiModelChoice() };
+}
 
 export async function GET() {
   const denied = await requireApiAuth();
   if (denied) return denied;
-  return NextResponse.json({ auto_extract: getAutoExtract() });
+  return NextResponse.json(current());
 }
 
 export async function PUT(request: Request) {
@@ -22,6 +32,9 @@ export async function PUT(request: Request) {
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) return jsonError("資料無效。");
-  setSetting("auto_extract", parsed.data.auto_extract ? "1" : "0");
-  return NextResponse.json({ auto_extract: getAutoExtract() });
+  if (parsed.data.auto_extract !== undefined) {
+    setSetting("auto_extract", parsed.data.auto_extract ? "1" : "0");
+  }
+  if (parsed.data.ai_model !== undefined) setSetting("ai_model", parsed.data.ai_model);
+  return NextResponse.json(current());
 }

@@ -1143,6 +1143,11 @@ export function setSetting(key: string, value: string | null): void {
     .run(key, value);
 }
 
+/** AI model picked in 設定 (see ai-model.ts); null = server default from OPENAI_*. */
+export function getAiModelChoice(): string | null {
+  return getSetting("ai_model");
+}
+
 /** Run receipt recognition as soon as a file is picked. On unless turned off in 設定. */
 export function getAutoExtract(): boolean {
   return getSetting("auto_extract") !== "0";
