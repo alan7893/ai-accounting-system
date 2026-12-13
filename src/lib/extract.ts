@@ -1,6 +1,11 @@
 import fs from "node:fs";
+import { execFile } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import OpenAI from "openai";
-import { listCompanies, listNatures } from "@/lib/db";
+import { resolveAiConfig, type AiConfig } from "@/lib/ai-model";
+import { getAiModelChoice, listCompanies, listNatures } from "@/lib/db";
 import { formatNature, resolveExtractedNature, type NatureChoice } from "@/lib/nature";
 import type { ExtractionResult } from "@/lib/types";
 
@@ -11,8 +16,19 @@ type PromptCompany = {
   tax_id?: string | null;
 };
 
+/** The model picked in 設定, with its key from .env.local. */
+export function currentAiConfig(): AiConfig | null {
+  const resolved = resolveAiConfig(getAiModelChoice(), process.env);
+  return resolved.ok ? resolved.config : null;
+}
+
+/** An OpenAI-compatible client for the picked model (DeepSeek and Gemini both speak this API). */
+export function aiClient(config: AiConfig): OpenAI {
+  return new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+}
+
 export function isExtractionConfigured(): boolean {
-  return Boolean(process.env.OPENAI_API_KEY?.trim());
+  return currentAiConfig() !== null;
 }
 
 export function getExtractionStatus(): {
@@ -20,43 +36,52 @@ export function getExtractionStatus(): {
   model: string | null;
   reason?: string;
 } {
-  if (!isExtractionConfigured()) {
-    return {
-      available: false,
-      model: null,
-      reason: "未設定 OPENAI_API_KEY，自動辨識停用。可手動輸入後儲存。",
-    };
+  const resolved = resolveAiConfig(getAiModelChoice(), process.env);
+  if (!resolved.ok) {
+    return { available: false, model: null, reason: resolved.reason };
   }
-  return {
-    available: true,
-    model: process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini",
-  };
+  return { available: true, model: resolved.config.model };
 }
 
 export async function extractFromDocument(params: {
   absolutePath: string;
   mimeType: string;
   fileName: string;
+  /** The company picked on the form, if any. Its own account codes are used. */
+  companyId?: number | null;
 }): Promise<ExtractionResult> {
-  if (!isExtractionConfigured()) {
-    throw new Error("自動辨識不可用：未設定 OPENAI_API_KEY。");
+  const ai = currentAiConfig();
+  if (!ai) {
+    throw new Error(`自動辨識不可用：${getExtractionStatus().reason ?? "未設定 AI 模型。"}`);
   }
 
-  if (!params.mimeType.startsWith("image/")) {
-    throw new Error(
-      "此 MVP 的自動辨識目前支援圖片（JPEG／PNG／WebP／HEIC）。PDF 請手動輸入欄位；檔案仍可一併儲存。",
-    );
+  const isPdf = params.mimeType === "application/pdf" || /\.pdf$/i.test(params.fileName);
+  if (!params.mimeType.startsWith("image/") && !isPdf) {
+    throw new Error("自動辨識支援圖片及 PDF。");
   }
 
   const companies = listCompanies();
-  const natures = listNatures().map((nature) => ({
+  const allNatures = listNatures().map((nature) => ({
+    company_id: nature.company_id,
     account_code: nature.account_code,
     label: nature.label,
   }));
-  const buffer = fs.readFileSync(params.absolutePath);
+  // Each company has its own codes. With a company picked, only its list goes to the model;
+  // otherwise the model sees every company's list and the answer is checked again below
+  // against the company it matched.
+  const picked = params.companyId ?? null;
+  const natures =
+    picked == null
+      ? allNatures.filter(
+          (n, i) => allNatures.findIndex((m) => formatNature(m) === formatNature(n)) === i,
+        )
+      : allNatures.filter((n) => n.company_id === picked);
+  // PDF: the first page as a picture, so scans read the same way as photos.
+  const buffer = isPdf ? await pdfFirstPageJpeg(params.absolutePath) : fs.readFileSync(params.absolutePath);
+  const imageMime = isPdf ? "image/jpeg" : params.mimeType;
   const base64 = buffer.toString("base64");
-  const model = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o-mini";
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const model = ai.model;
+  const client = aiClient(ai);
   const prompt = buildExtractionPrompt({
     companies,
     natures,
@@ -75,7 +100,7 @@ export async function extractFromDocument(params: {
           {
             type: "image_url",
             image_url: {
-              url: `data:${params.mimeType};base64,${base64}`,
+              url: `data:${imageMime};base64,${base64}`,
             },
           },
         ],
@@ -91,7 +116,10 @@ export async function extractFromDocument(params: {
     throw new Error("模型回傳無法解析為 JSON。");
   }
 
-  return mapExtractionPayload(parsed, companies, natures);
+  return mapExtractionPayload(parsed, companies, natures, {
+    allNatures,
+    pickedCompanyId: picked,
+  });
 }
 
 export function buildExtractionPrompt(input: {
@@ -139,13 +167,20 @@ export function mapExtractionPayload(
   parsed: Record<string, unknown>,
   companies: Array<{ id: number }>,
   natures: Array<string | NatureChoice>,
+  scope?: { allNatures: NatureChoice[]; pickedCompanyId: number | null },
 ): ExtractionResult {
   const matchedId = toNullableNumber(parsed.matched_company_id);
   const knownIds = new Set(companies.map((company) => company.id));
+  const companyForNature =
+    matchedId !== null && knownIds.has(matchedId) ? matchedId : (scope?.pickedCompanyId ?? null);
+  const allowed =
+    scope && companyForNature !== null
+      ? scope.allNatures.filter((n) => n.company_id === companyForNature)
+      : natures;
   const nature = resolveExtractedNature({
     rawNature: toNullableString(parsed.nature),
     rawSuggestion: toNullableString(parsed.nature_suggestion),
-    allowed: natures,
+    allowed,
   });
 
   return {
@@ -180,4 +215,20 @@ function toNullableNumber(value: unknown): number | null {
   const n =
     typeof value === "number" ? value : Number(String(value).replace(/,/g, ""));
   return Number.isFinite(n) ? n : null;
+}
+
+const execFileAsync = promisify(execFile);
+
+/** First page of a PDF as JPEG bytes (poppler pdftoppm). */
+export async function pdfFirstPageJpeg(absolutePath: string): Promise<Buffer> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pdfpage-"));
+  try {
+    const stem = path.join(dir, "p");
+    await execFileAsync("pdftoppm", ["-f", "1", "-l", "1", "-r", "150", "-jpeg", "-singlefile", absolutePath, stem]);
+    return fs.readFileSync(`${stem}.jpg`);
+  } catch {
+    throw new Error("無法讀取此 PDF。");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }

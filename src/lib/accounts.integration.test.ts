@@ -13,6 +13,7 @@ import {
   getEntry,
   listEntries,
   listNatures,
+  seedDefaultNatures,
   updateEntry,
   updateNature,
 } from "./db";
@@ -59,19 +60,24 @@ function useTempDb(prefix: string): { dir: string; restore: () => void } {
 }
 
 describe("account codes, expense seeds, and payment source", { concurrency: 1 }, () => {
-  test("startup seeds the 23 expense natures and does not add 6000-0019", () => {
+  test("a new company starts with no codes; seeding adds the 23 expense natures, not 6000-0019", () => {
     const { restore } = useTempDb("seed-");
     try {
-      const natures = listNatures();
+      assert.equal(listNatures().length, 0);
+      const company = createCompany({ name: "種子公司" });
+      assert.equal(listNatures(company.id).length, 0);
+
+      const seeded = seedDefaultNatures(company.id);
+      assert.equal(seeded.ok, true);
+      if (!seeded.ok) return;
+      assert.equal(seeded.added, 23);
+      const natures = listNatures(company.id);
       assert.equal(EXPENSE_NATURES.length, 23);
-      assert.equal(
-        EXPENSE_NATURES.some(([code]) => code === "6000-0019"),
-        false,
-      );
       assert.deepEqual(
         natures.map((nature) => [nature.account_code, nature.label]),
         EXPENSE_NATURES,
       );
+      assert.equal(natures.every((nature) => nature.company_id === company.id), true);
       assert.equal(
         natures.some((nature) => nature.account_code === "6000-0019" || nature.label.includes("GCCDA C/A")),
         false,
@@ -84,29 +90,40 @@ describe("account codes, expense seeds, and payment source", { concurrency: 1 },
   test("seeding again does not duplicate rows or overwrite a renamed name", () => {
     const { restore } = useTempDb("seed-rename-");
     try {
-      const office = listNatures().find((nature) => nature.account_code === "6000-0001");
+      const company = createCompany({ name: "改名公司" });
+      seedDefaultNatures(company.id);
+      const office = listNatures(company.id).find((nature) => nature.account_code === "6000-0001");
       assert.ok(office);
       const renamed = updateNature(office.id, { account_code: "6000-0001", label: "文具" });
       assert.equal(renamed.ok, true);
-      if (!renamed.ok) return;
-      assert.equal(renamed.nature.label, "文具");
 
       closeDb();
-      const again = listNatures().filter((nature) => nature.account_code === "6000-0001");
-      assert.equal(again.length, 1);
-      assert.equal(again[0]?.label, "文具");
-      assert.equal(listNatures().length, 23);
-      assert.equal(listNatures().some((nature) => nature.account_code === "6000-0019"), false);
+      const again = seedDefaultNatures(company.id);
+      assert.equal(again.ok && again.added, 0);
+      assert.equal(listNatures(company.id).length, 23);
+      const office2 = listNatures(company.id).filter((nature) => nature.account_code === "6000-0001");
+      assert.equal(office2.length, 1);
+      assert.equal(office2[0]?.label, "文具");
     } finally {
       restore();
     }
   });
 
-  test("an existing account code is left alone, including its name", () => {
+  test("old global codes move to the first company; other companies keep their own lists", () => {
     const { dir, restore } = useTempDb("seed-existing-");
     try {
       const raw = new Database(path.join(dir, "ledger.sqlite"));
       raw.exec(`
+        CREATE TABLE companies (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          br_number TEXT,
+          tax_id TEXT,
+          notes TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO companies (name) VALUES ('舊公司');
         CREATE TABLE natures (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           account_code TEXT,
@@ -114,70 +131,74 @@ describe("account codes, expense seeds, and payment source", { concurrency: 1 },
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
           updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+        CREATE UNIQUE INDEX idx_natures_label ON natures(label);
+        CREATE UNIQUE INDEX idx_natures_account_code ON natures(account_code);
         INSERT INTO natures (account_code, label) VALUES ('6000-0001', '自訂辦公用品');
+        INSERT INTO natures (account_code, label) VALUES ('6000-0011', 'Transportation');
       `);
       raw.close();
 
-      const office = listNatures().filter((nature) => nature.account_code === "6000-0001");
-      assert.equal(office.length, 1);
-      assert.equal(office[0]?.label, "自訂辦公用品");
-      assert.equal(listNatures().some((nature) => nature.account_code === "6000-0011"), true);
-      assert.equal(listNatures().some((nature) => nature.account_code === "6000-0019"), false);
+      const old = listNatures();
+      assert.equal(old.length, 2);
+      assert.equal(old.every((nature) => nature.company_id === 1), true);
+      assert.equal(old.find((n) => n.account_code === "6000-0001")?.label, "自訂辦公用品");
+
+      // A second company can reuse the same code with its own name.
+      const other = createCompany({ name: "新公司" });
+      assert.equal(listNatures(other.id).length, 0);
+      const mine = createNature({ company_id: other.id, account_code: "6000-0001", label: "Stationery" });
+      assert.equal(mine.ok, true);
+      assert.equal(listNatures(1).find((n) => n.account_code === "6000-0001")?.label, "自訂辦公用品");
+      assert.equal(listNatures(other.id).find((n) => n.account_code === "6000-0001")?.label, "Stationery");
     } finally {
       restore();
     }
   });
 
-  test("account codes are unique, and renaming the label updates entries that use it", () => {
+  test("account codes are unique per company, and renaming updates only that company's entries", () => {
     const { restore } = useTempDb("nature-code-");
     try {
-      const created = createNature({ account_code: " 9000-0001 ", label: " 交通 " });
+      const company = createCompany({ name: "科目公司" });
+      const other = createCompany({ name: "另一公司" });
+      const created = createNature({ company_id: company.id, account_code: " 9000-0001 ", label: " 交通 " });
       assert.equal(created.ok, true);
       if (!created.ok) return;
       assert.equal(created.nature.account_code, "9000-0001");
       assert.equal(created.nature.label, "交通");
+      assert.equal(created.nature.company_id, company.id);
 
-      const duplicateCode = createNature({ account_code: "9000-0001", label: "車費" });
-      assert.equal(duplicateCode.ok, false);
-      const duplicateLabel = createNature({ account_code: "9000-0002", label: "交通" });
-      assert.equal(duplicateLabel.ok, false);
-      const blankCode = createNature({ account_code: "   ", label: "雜費" });
-      assert.equal(blankCode.ok, false);
+      assert.equal(createNature({ company_id: company.id, account_code: "9000-0001", label: "車費" }).ok, false);
+      assert.equal(createNature({ company_id: company.id, account_code: "9000-0002", label: "交通" }).ok, false);
+      assert.equal(createNature({ company_id: company.id, account_code: "   ", label: "雜費" }).ok, false);
+      assert.equal(createNature({ company_id: 9999, account_code: "9000-0003", label: "雜費" }).ok, false);
+      const otherSame = createNature({ company_id: other.id, account_code: "9000-0001", label: "交通" });
+      assert.equal(otherSame.ok, true);
 
-      const company = createCompany({ name: "科目公司" });
-      const entry = createEntry({
-        company_id: company.id,
-        amount: 40,
-        currency: "HKD",
-        nature: "交通",
-      });
+      const entry = createEntry({ company_id: company.id, amount: 40, currency: "HKD", nature: "交通" });
+      const otherEntry = createEntry({ company_id: other.id, amount: 9, currency: "HKD", nature: "交通" });
 
       const blocked = deleteNature(created.nature.id);
       assert.equal(blocked.ok, false);
       assert.equal(getEntry(entry.id)?.nature, "交通");
 
-      const renamed = updateNature(created.nature.id, {
-        account_code: "9000-0001",
-        label: "車費",
-      });
+      const renamed = updateNature(created.nature.id, { account_code: "9000-0001", label: "車費" });
       assert.equal(renamed.ok, true);
       assert.equal(getEntry(entry.id)?.nature, "車費");
+      assert.equal(getEntry(otherEntry.id)?.nature, "交通");
 
-      const recoded = updateNature(created.nature.id, {
-        account_code: "9000-0009",
-        label: "車費",
-      });
+      const recoded = updateNature(created.nature.id, { account_code: "9000-0009", label: "車費" });
       assert.equal(recoded.ok, true);
       if (!recoded.ok) return;
       assert.equal(recoded.nature.account_code, "9000-0009");
       assert.equal(getEntry(entry.id)?.nature, "車費");
 
-      const takenCode = updateNature(created.nature.id, {
-        account_code: "6000-0011",
-        label: "車費",
-      });
+      createNature({ company_id: company.id, account_code: "6000-0011", label: "Transportation" });
+      const takenCode = updateNature(created.nature.id, { account_code: "6000-0011", label: "車費" });
       assert.equal(takenCode.ok, false);
       assert.equal(getEntry(entry.id)?.nature, "車費");
+
+      // The other company's "交通" can now be deleted only after its entry stops using it.
+      if (otherSame.ok) assert.equal(deleteNature(otherSame.nature.id).ok, false);
     } finally {
       restore();
     }
@@ -351,6 +372,7 @@ describe("account codes, expense seeds, and payment source", { concurrency: 1 },
     const { restore } = useTempDb("nature-search-");
     try {
       const company = createCompany({ name: "搜尋公司" });
+      seedDefaultNatures(company.id);
       const entry = createEntry({
         company_id: company.id,
         amount: 30,

@@ -4,7 +4,7 @@ import { FormEvent, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { NatureSelect } from "@/components/NatureSelect";
 import { PaymentFields } from "@/components/PaymentFields";
-import { natureMismatchMessage, type NatureChoice } from "@/lib/nature";
+import { natureKey, natureMismatchMessage, naturesForCompany, type NatureChoice } from "@/lib/nature";
 import { counterAccountsFor, type PaymentSource } from "@/lib/payment";
 import type { Company } from "@/lib/types";
 
@@ -142,6 +142,7 @@ export function EntryComposer({
     try {
       const form = new FormData();
       form.append("file", file);
+      if (companyId) form.append("company_id", companyId);
       const res = await fetch("/api/extract", { method: "POST", body: form });
       const data = (await res.json()) as {
         error?: string;
@@ -277,7 +278,7 @@ export function EntryComposer({
         onSourceChange={setPaymentSource}
         onCodeChange={setCounterCode}
       />
-      {natures.length === 0 ? (
+      {companyId && naturesForCompany(natures, companyId).length === 0 ? (
         <div className="banner warn">尚未設定性質。可先到「設定」新增，或暫時留空。</div>
       ) : null}
 
@@ -382,7 +383,18 @@ export function EntryComposer({
           <select
             id="company"
             value={companyId}
-            onChange={(e) => setCompanyId(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setCompanyId(next);
+              if (
+                nature &&
+                !naturesForCompany(natures, next).some(
+                  (item) => typeof item !== "string" && natureKey(item.label) === natureKey(nature),
+                )
+              ) {
+                setNature("");
+              }
+            }}
             required
           >
             {companies.map((c) => (
@@ -450,7 +462,7 @@ export function EntryComposer({
         </div>
         <div className="field">
           <label htmlFor="nature">性質</label>
-          <NatureSelect id="nature" value={nature} natures={natures} onChange={setNature} />
+          <NatureSelect id="nature" value={nature} natures={natures} companyId={companyId} onChange={setNature} />
         </div>
         <div className="field">
           <label htmlFor="invoice">發票／收據號碼</label>

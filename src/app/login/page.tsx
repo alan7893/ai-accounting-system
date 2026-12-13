@@ -14,7 +14,7 @@ export default function LoginPage() {
           GreedNews 帳簿
         </p>
         <p className="brand-sub">inv.greednews.com</p>
-        <p className="page-lead login-lead">私人存取。請輸入環境變數設定的密碼。</p>
+
         {!configured ? (
           <div className="banner warn">
             尚未設定 <code>APP_PASSWORD</code> 與 <code>SESSION_SECRET</code>。

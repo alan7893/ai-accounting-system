@@ -42,6 +42,7 @@ export async function POST(request: Request) {
       absolutePath: saved.absolutePath,
       mimeType: saved.mimeType,
       fileName: saved.fileName,
+      companyId: Number(form.get("company_id")) || null,
     });
     return NextResponse.json({
       available: true,
