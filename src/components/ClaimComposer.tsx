@@ -103,6 +103,8 @@ export function ClaimComposer({
   const [counterCode, setCounterCode] = useState("");
   /** Director C/A: "cr" = director paid for the company, "dr" = company paid the director. */
   const [caSide, setCaSide] = useState<"cr" | "dr">("cr");
+  /** Cr entry where the director put money into the company bank (Dr bank / Cr C/A). */
+  const [caDeposit, setCaDeposit] = useState(false);
   const [bankCode, setBankCode] = useState("");
   /** Last bank picked per company (this browser only). */
   const [lastDebitBank, setLastDebitBank] = useState<Record<string, string>>({});
@@ -377,7 +379,12 @@ export function ClaimComposer({
       form.append("amount", amount);
       form.append("currency", currency);
       form.append("document_date", documentDate);
-      form.append("nature", nature);
+      // Director money into the bank: the bank account is the debit side, so it is the nature.
+      const depositBank =
+        mode === "director_ca" && caSide === "cr" && caDeposit
+          ? accounts.bank.find((account) => account.code === bankValue)
+          : undefined;
+      form.append("nature", depositBank ? depositBank.name : nature);
       form.append("paid_at", paidAt);
       form.append("invoice_number", invoiceNumber);
       form.append("vendor_name", vendorName);
@@ -588,12 +595,28 @@ export function ClaimComposer({
               <button
                 type="button"
                 role="radio"
-                aria-checked={caSide === "cr"}
+                aria-checked={caSide === "cr" && !caDeposit}
                 className="ca-side-option is-cr"
-                onClick={() => setCaSide("cr")}
+                onClick={() => {
+                  setCaSide("cr");
+                  setCaDeposit(false);
+                }}
               >
                 <strong>Cr 董事代付</strong>
                 <span>董事自己俾錢買公司嘢（有收據），公司欠董事</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={caSide === "cr" && caDeposit}
+                className="ca-side-option is-deposit"
+                onClick={() => {
+                  setCaSide("cr");
+                  setCaDeposit(true);
+                }}
+              >
+                <strong>Cr 董事入錢</strong>
+                <span>董事過數入公司銀行（借錢俾公司），公司欠董事，冇收據都得</span>
               </button>
               <button
                 type="button"
@@ -602,6 +625,7 @@ export function ClaimComposer({
                 className="ca-side-option is-dr"
                 onClick={() => {
                   setCaSide("dr");
+                  setCaDeposit(false);
                   const director = accounts.director.find((a) => a.code === counterValue) ?? accounts.director[0];
                   if (!nature && director) setNature(director.name);
                 }}
@@ -612,9 +636,9 @@ export function ClaimComposer({
             </div>
           </div>
         ) : null}
-        {mode === "boss" || mode === "bank" || (mode === "director_ca" && caSide === "dr") ? (
+        {mode === "boss" || mode === "bank" || (mode === "director_ca" && (caSide === "dr" || caDeposit)) ? (
           <div className="field">
-            <label htmlFor={`${idPrefix}-debit-bank`}>付款帳戶</label>
+            <label htmlFor={`${idPrefix}-debit-bank`}>{mode === "director_ca" && caDeposit ? "收款帳戶" : "付款帳戶"}</label>
             <select
               id={`${idPrefix}-debit-bank`}
               value={bankValue}
@@ -778,13 +802,19 @@ export function ClaimComposer({
         </div>
         <div className="field">
           <label htmlFor={`${idPrefix}-nature`}>性質</label>
-          <NatureSelect
-            id={`${idPrefix}-nature`}
-            value={nature}
-            natures={natures}
-            companyId={companyId}
-            onChange={setNature}
-          />
+          {mode === "director_ca" && caSide === "cr" && caDeposit ? (
+            <p className="field-note" id={`${idPrefix}-nature`}>
+              跟收款帳戶：{accounts.bank.find((account) => account.code === bankValue)?.name ?? "—"}（Dr 銀行 / Cr Director C/A）
+            </p>
+          ) : (
+            <NatureSelect
+              id={`${idPrefix}-nature`}
+              value={nature}
+              natures={natures}
+              companyId={companyId}
+              onChange={setNature}
+            />
+          )}
         </div>
         <div className="field">
           <label htmlFor={`${idPrefix}-invoice`}>發票／收據號碼</label>

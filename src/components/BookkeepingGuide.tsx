@@ -24,6 +24,13 @@ const CASES: Case[] = [
     tone: "cr",
   },
   {
+    when: "董事過數入公司銀行（借錢俾公司、補返銀行結餘）",
+    tab: "Director C/A · Cr 董事入錢",
+    entry: "Dr 銀行 ／ Cr Director C/A",
+    note: "唔係費用，亦唔係收入。揀收款嗰個銀行帳戶，性質會自動跟銀行。冇收據都得，用月結單做證明。",
+    tone: "cr",
+  },
+  {
     when: "公司銀行過數俾董事（還錢、預支、每月「salary」過數）",
     tab: "Director C/A · Dr 公司付董事",
     entry: "Dr Director C/A ／ Cr 銀行",

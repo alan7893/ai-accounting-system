@@ -6,6 +6,7 @@ import { FilePreview } from "@/components/FilePreview";
 import { NatureSelect } from "@/components/NatureSelect";
 import { keepSelectedTabInView } from "@/lib/tab-scroll";
 import { fiscalYearsOf } from "@/lib/fiscal-year";
+import { caMonthlySummary, type CaReferenceMonth } from "@/lib/ca-monthly";
 import {
   ALAN_CLAIM_TAB_NAME,
   alanClaimSheetUrl,
@@ -57,6 +58,8 @@ type Props = {
   initialVoucher?: number | null;
   /** Files per company not yet tied to a voucher. */
   looseCounts?: Record<string, number>;
+  /** Director C/A monthly figures from the old book, per company id. */
+  caReference?: Record<string, CaReferenceMonth[]>;
 };
 
 type Draft = {
@@ -167,6 +170,142 @@ function money(value: number) {
   return value.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+/** Signed money: "−" for negatives (Cr − Dr balances, differences). */
+function signedMoney(value: number) {
+  return `${value < 0 ? "−" : ""}${money(Math.abs(value))}`;
+}
+
+function CaMonthlyTable({
+  summary,
+  hasReference,
+  onPick,
+}: {
+  summary: ReturnType<typeof caMonthlySummary>;
+  hasReference: boolean;
+  onPick: (ym: string) => void;
+}) {
+  const { months, undated } = summary;
+  if (months.length === 0) {
+    return (
+      <div className="empty-state">
+        <p className="empty-title">呢段時間冇 Director C/A 單據</p>
+      </div>
+    );
+  }
+  const sum = months.reduce(
+    (acc, m) => {
+      acc.cr += m.cr;
+      acc.dr += m.dr;
+      acc.count += m.count;
+      if (m.reference) {
+        acc.refCr += m.reference.cr;
+        acc.refDr += m.reference.dr;
+        acc.diffCr += m.reference.diffCr;
+        acc.diffDr += m.reference.diffDr;
+      }
+      return acc;
+    },
+    { cr: 0, dr: 0, count: 0, refCr: 0, refDr: 0, diffCr: 0, diffDr: 0 },
+  );
+  const off = (value: number) => Math.abs(value) >= 0.5;
+  const mismatches = months.filter((m) => m.reference && (off(m.reference.diffCr) || off(m.reference.diffDr))).length;
+  return (
+    <div className="sheet-block">
+      <p className="field-note" style={{ margin: 0 }}>
+        結餘＝Cr − Dr，正數＝公司欠董事，負數＝董事欠公司。撳月份睇嗰個月嘅單據。
+        {hasReference
+          ? ` 差額＝網站 − 舊 Sheet，紅色＝唔夾（${mismatches} 個月）。舊 Sheet 冇記嘅月份，差額欄留空。`
+          : ""}
+        {undated ? ` 另有 ${undated} 筆冇日期，冇計入。` : ""}
+      </p>
+      <div className="table-wrap">
+        <table className="sheet tb-table ca-monthly-table">
+          <thead>
+            <tr>
+              <th>月份</th>
+              <th className="num">張數</th>
+              <th className="num">月初結餘</th>
+              <th className="num">Cr</th>
+              <th className="num">Dr</th>
+              <th className="num">月尾結餘</th>
+              {hasReference ? (
+                <>
+                  <th className="num ref-col">舊 Sheet Cr</th>
+                  <th className="num ref-col">舊 Sheet Dr</th>
+                  <th className="num">差額 Cr</th>
+                  <th className="num">差額 Dr</th>
+                </>
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {months.map((m) => {
+              const bad = m.reference && (off(m.reference.diffCr) || off(m.reference.diffDr));
+              return (
+                <tr key={m.ym} className={bad ? "ca-month-off" : undefined}>
+                  <td>
+                    {m.count ? (
+                      <button type="button" className="link-button" onClick={() => onPick(m.ym)}>
+                        {m.ym}
+                      </button>
+                    ) : (
+                      m.ym
+                    )}
+                  </td>
+                  <td className="num">{m.count}</td>
+                  <td className="num">{signedMoney(m.opening)}</td>
+                  <td className="num">{money(m.cr)}</td>
+                  <td className="num">{money(m.dr)}</td>
+                  <td className="num">{signedMoney(m.closing)}</td>
+                  {hasReference ? (
+                    m.reference ? (
+                      <>
+                        <td className="num ref-col">{money(m.reference.cr)}</td>
+                        <td className="num ref-col">{money(m.reference.dr)}</td>
+                        <td className={`num${off(m.reference.diffCr) ? " diff-off" : ""}`}>
+                          {off(m.reference.diffCr) ? signedMoney(m.reference.diffCr) : "✓"}
+                        </td>
+                        <td className={`num${off(m.reference.diffDr) ? " diff-off" : ""}`}>
+                          {off(m.reference.diffDr) ? signedMoney(m.reference.diffDr) : "✓"}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="num ref-col">—</td>
+                        <td className="num ref-col">—</td>
+                        <td className="num" />
+                        <td className="num" />
+                      </>
+                    )
+                  ) : null}
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>合計</th>
+              <th className="num">{sum.count}</th>
+              <th className="num">{signedMoney(months[0].opening)}</th>
+              <th className="num">{money(sum.cr)}</th>
+              <th className="num">{money(sum.dr)}</th>
+              <th className="num">{signedMoney(months[months.length - 1].closing)}</th>
+              {hasReference ? (
+                <>
+                  <th className="num ref-col">{money(sum.refCr)}</th>
+                  <th className="num ref-col">{money(sum.refDr)}</th>
+                  <th className={`num${off(sum.diffCr) ? " diff-off" : ""}`}>{signedMoney(sum.diffCr)}</th>
+                  <th className={`num${off(sum.diffDr) ? " diff-off" : ""}`}>{signedMoney(sum.diffDr)}</th>
+                </>
+              ) : null}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function formatAmount(amount: number, currency: string) {
   return `${currency} ${amount.toLocaleString("zh-HK", {
     minimumFractionDigits: 2,
@@ -230,6 +369,14 @@ function accountsFor(natures: NatureChoice[], companyId: string | number | null 
     natures.map((n) => ({ company_id: n.company_id ?? null, account_code: n.account_code ?? null, label: n.label })),
     companyId,
   );
+}
+
+/** Cr Director C/A row whose nature is a bank account: the director put money into the company. */
+function isCaDeposit(row: unknown, natures: NatureChoice[]): boolean {
+  const b = row as Partial<BossClaim>;
+  if (b?.ledger_kind !== "director_ca" || b?.ca_side === "dr" || !b?.nature) return false;
+  const label = b.nature.trim().toLowerCase();
+  return accountsFor(natures, b.company_id).bank.some((account) => account.name.trim().toLowerCase() === label);
 }
 
 function newHref(tab: DocumentsTab, companyId: string) {
@@ -331,11 +478,16 @@ export function ClaimsBrowser({
   initialCompanyId = "",
   initialVoucher = null,
   looseCounts = {},
+  caReference = {},
 }: Props) {
   const [tab, setTab] = useState<DocumentsTab>(initialTab);
   const [companyId, setCompanyId] = useState(initialCompanyId);
   /** Director C/A financial-year tab ("" = all years). */
   const [fyKey, setFyKey] = useState("");
+  /** Director C/A: rows or the month-by-month summary. */
+  const [caView, setCaView] = useState<"list" | "monthly">("list");
+  /** Director C/A: show one month only ("YYYY-MM"), picked from the summary. */
+  const [caMonth, setCaMonth] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [paidStatus, setPaidStatus] = useState("");
@@ -415,9 +567,38 @@ export function ClaimsBrowser({
         (!activeFy ||
           (row.document_date != null &&
             row.document_date >= activeFy.from &&
+            row.document_date <= activeFy.to)) &&
+        (tab !== "director_ca" || !caMonth || (row.document_date ?? "").startsWith(caMonth)),
+    );
+  }, [tab, employeeClaims, bossClaims, directorClaims, bankClaims, cheques, companyId, activeFy, caMonth]);
+
+  const companyReference = useMemo(
+    () => (companyId ? (caReference[companyId] ?? []) : []),
+    [caReference, companyId],
+  );
+  /** Month-by-month Director C/A for the picked company and year (column filters ignored). */
+  const caMonthly = useMemo(() => {
+    if (tab !== "director_ca" || !companyId) return null;
+    const list = directorClaims.filter(
+      (row) =>
+        String(row.company_id) === companyId &&
+        (!activeFy ||
+          (row.document_date != null &&
+            row.document_date >= activeFy.from &&
             row.document_date <= activeFy.to)),
     );
-  }, [tab, employeeClaims, bossClaims, directorClaims, bankClaims, cheques, companyId, activeFy]);
+    return caMonthlySummary({
+      rows: list.map((row) => ({
+        document_date: row.document_date,
+        amount: row.amount,
+        side: isCaDebit(row) ? "dr" : "cr",
+      })),
+      opening: caOpening ?? 0,
+      reference: companyReference,
+      from: activeFy?.from ?? null,
+      to: activeFy?.to ?? null,
+    });
+  }, [tab, companyId, directorClaims, activeFy, caOpening, companyReference]);
 
   const displayedRows = useMemo(() => {
     const filtered = applyColumnFilters(rows, columnFilters, (row, column) =>
@@ -441,15 +622,17 @@ export function ClaimsBrowser({
   const caTotals = useMemo(() => {
     if (tab !== "director_ca") return null;
     let cr = 0;
+    let deposit = 0;
     let dr = 0;
     for (const row of displayedRows) {
       const amount = Number(row.amount) || 0;
       if (isCaDebit(row)) dr += amount;
+      else if (isCaDeposit(row, natures)) deposit += amount;
       else cr += amount;
     }
     const opening = caOpening ?? 0;
-    return { cr, dr, opening, hasOpening: caOpening != null, balance: opening + cr - dr };
-  }, [displayedRows, tab, caOpening]);
+    return { cr, deposit, dr, opening, hasOpening: caOpening != null, balance: opening + cr + deposit - dr };
+  }, [displayedRows, tab, caOpening, natures]);
   const paidCount = displayedRows.filter((row) => statusFromPaidAt(row.paid_at) === "paid").length;
   const unpaidCount = displayedRows.length - paidCount;
 
@@ -1039,7 +1222,7 @@ export function ClaimsBrowser({
             role="tab"
             className="company-tab folder-tab"
             aria-selected={companyId === ""}
-            onClick={() => setCompanyId("")}
+            onClick={() => { setCompanyId(""); setCaMonth(""); }}
           >
             全部
           </button>
@@ -1051,7 +1234,7 @@ export function ClaimsBrowser({
               className="company-tab folder-tab"
               title={company.name}
               aria-selected={companyId === String(company.id)}
-              onClick={() => setCompanyId(String(company.id))}
+              onClick={() => { setCompanyId(String(company.id)); setCaMonth(""); }}
             >
               {company.name}
             </button>
@@ -1085,7 +1268,16 @@ export function ClaimsBrowser({
         {tab === "director_ca" && companyId ? (
           fiscalYears.length > 0 ? (
             <div className="fy-tabs" role="tablist" aria-label="財政年度">
-              <button type="button" role="tab" className="fy-tab" aria-selected={!activeFy} onClick={() => setFyKey("")}>
+              <button
+                type="button"
+                role="tab"
+                className="fy-tab"
+                aria-selected={!activeFy}
+                onClick={() => {
+                  setFyKey("");
+                  setCaMonth("");
+                }}
+              >
                 全部年度
               </button>
               {fiscalYears.map((fy) => (
@@ -1096,7 +1288,10 @@ export function ClaimsBrowser({
                   className="fy-tab"
                   title={`${fy.from} 至 ${fy.to}`}
                   aria-selected={activeFy?.key === fy.key}
-                  onClick={() => setFyKey(fy.key)}
+                  onClick={() => {
+                    setFyKey(fy.key);
+                    setCaMonth("");
+                  }}
                 >
                   {fy.label}
                 </button>
@@ -1107,6 +1302,33 @@ export function ClaimsBrowser({
               喺「<Link className="file-link" href="/companies">公司</Link>」設定年結月份，就可以按財政年度分頁。
             </p>
           ) : null
+        ) : null}
+        {tab === "director_ca" && companyId ? (
+          <div className="ca-view-pick" role="tablist" aria-label="Director C/A 檢視">
+            <button
+              type="button"
+              role="tab"
+              className="fy-tab"
+              aria-selected={caView === "list"}
+              onClick={() => setCaView("list")}
+            >
+              明細
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="fy-tab"
+              aria-selected={caView === "monthly"}
+              onClick={() => setCaView("monthly")}
+            >
+              每月匯總
+            </button>
+            {caMonth ? (
+              <button type="button" className="btn btn-secondary ca-month-chip" onClick={() => setCaMonth("")}>
+                只顯示 {caMonth} ✕
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {(() => {
           const selected = companies.find((company) => String(company.id) === companyId);
@@ -1308,6 +1530,15 @@ export function ClaimsBrowser({
                 <span className="ca-term-label">Cr 董事代付（費用）</span>
                 <span className="ca-term-value">{money(caTotals.cr)}</span>
               </span>
+              {caTotals.deposit ? (
+                <>
+                  <span className="ca-op">+</span>
+                  <span className="ca-term is-deposit">
+                    <span className="ca-term-label">Cr 董事入錢</span>
+                    <span className="ca-term-value">{money(caTotals.deposit)}</span>
+                  </span>
+                </>
+              ) : null}
               <span className="ca-op">−</span>
               <span className="ca-term is-dr">
                 <span className="ca-term-label">Dr 公司付董事</span>
@@ -1320,7 +1551,8 @@ export function ClaimsBrowser({
               </span>
             </div>
             <p className="hero-note">
-              正數＝公司欠董事，負數＝董事欠公司 · {activeFy ? `${activeFy.label} 年度（${activeFy.from} 至 ${activeFy.to}）` : "全部年度"} · 只計目前列表 · 未換匯
+              正數＝公司欠董事，負數＝董事欠公司 · {activeFy ? `${activeFy.label} 年度（${activeFy.from} 至 ${activeFy.to}）` : "全部年度"}
+              {caMonth ? ` · 只計 ${caMonth}` : ""} · 只計目前列表 · 未換匯
             </p>
           </>
         ) : (
@@ -1341,6 +1573,18 @@ export function ClaimsBrowser({
         </div>
       </section>
 
+      {tab === "director_ca" && caView === "monthly" && caMonthly ? (
+        <section className="panel rise card-pad" aria-label="Director C/A 每月匯總">
+          <CaMonthlyTable
+            summary={caMonthly}
+            hasReference={companyReference.length > 0}
+            onPick={(ym) => {
+              setCaMonth(ym);
+              setCaView("list");
+            }}
+          />
+        </section>
+      ) : (
       <section className="panel rise card-pad">
         {rows.length === 0 ? (
           <div className="empty-state">
@@ -1638,6 +1882,7 @@ export function ClaimsBrowser({
           </div>
         )}
       </section>
+      )}
 
       {preview?.file_path ? (
         <FilePreview
