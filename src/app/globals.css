@@ -2637,3 +2637,47 @@ table.tb-table tr.tb-picked td {
 .guide-checks {
   padding-left: 1.2rem;
 }
+
+/* Director C/A month-by-month summary */
+.ca-view-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.55rem;
+}
+.ca-month-chip {
+  min-height: 34px;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.88rem;
+}
+.link-button {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent, #1f6a45);
+  text-decoration: underline;
+  cursor: pointer;
+}
+table.ca-monthly-table td.ref-col,
+table.ca-monthly-table th.ref-col {
+  color: var(--muted);
+}
+table.ca-monthly-table tr.ca-month-off td {
+  background: #fff4f4;
+}
+table.ca-monthly-table .diff-off {
+  color: #a12a2a;
+  font-weight: 700;
+}
+.ca-term.is-deposit {
+  background: #e6f0fb;
+  border-color: #8fb4e0;
+  color: #1d4f86;
+}
+.ca-side-option.is-deposit[aria-checked="true"] {
+  border-color: #1d4f86;
+  background: #e6f0fb;
+}

@@ -1,6 +1,7 @@
 import { ClaimsBrowser } from "@/components/ClaimsBrowser";
 import { parseVoucherQueryParam } from "@/lib/boss-sheet-links";
 import { countLooseFiles, listBossClaims, listCheques, listEmployeeClaims } from "@/lib/claims-db";
+import { listCaReference } from "@/lib/ca-reference";
 import { listCompanies, listNatures } from "@/lib/db";
 import type { DocumentsTab } from "@/lib/types";
 
@@ -45,6 +46,7 @@ export default async function HomePage({
         initialBankClaims={listBossClaims({ ledgerKind: "debit_card" })}
         initialCheques={listCheques()}
         natures={natures}
+        caReference={listCaReference()}
         initialTab={tab}
         initialCompanyId={initialCompanyId}
         initialVoucher={initialVoucher}
